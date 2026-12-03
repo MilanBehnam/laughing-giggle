@@ -1,0 +1,13 @@
+{
+  "name": "flow-canvas",
+  "version": "0.1.0",
+  "description": "A node canvas: connect inputs, functions and AI agents into flows",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.16.0"
+  }
+}

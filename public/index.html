@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Flow Canvas</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="toolbar">
+    <div class="brand">Flow Canvas</div>
+    <div class="group">
+      <button data-add="input">+ Input</button>
+      <button data-add="function">+ Function</button>
+      <button data-add="agent">+ AI Agent</button>
+      <button data-add="output">+ Output</button>
+    </div>
+    <div class="group">
+      <button id="run" class="primary">▶ Run flow</button>
+    </div>
+    <div class="group right">
+      <button id="fit">Fit view</button>
+      <button id="export">Export</button>
+      <button id="import">Import</button>
+      <button id="example">Example</button>
+      <button id="clear">Clear</button>
+      <input id="file" type="file" accept="application/json" hidden />
+    </div>
+  </header>
+
+  <main id="viewport">
+    <div id="world">
+      <svg id="wires"></svg>
+      <div id="nodes"></div>
+    </div>
+    <div id="menu" class="menu" hidden>
+      <button data-add="input">Input</button>
+      <button data-add="function">Function</button>
+      <button data-add="agent">AI Agent</button>
+      <button data-add="output">Output</button>
+    </div>
+    <div class="hint">
+      Drag from a node's right dot to another node's left dot to connect ·
+      drag empty space to pan · scroll to zoom · double-click to add ·
+      select a node or wire and press Delete to remove
+    </div>
+    <div id="status" class="status"></div>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>
