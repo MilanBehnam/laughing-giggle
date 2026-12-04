@@ -13,15 +13,25 @@ Any block's output can go to any number of other blocks, and a block can take se
 
 ## Run it
 
+You need Node.js 18+ and [Claude Code](https://code.claude.com) installed and signed in. There's no API key and nothing to `npm install`.
+
 ```bash
-npm install
-ant auth login        # or: export ANTHROPIC_API_KEY=sk-ant-...
-npm start             # then open http://localhost:3000
+claude            # once: sign in with /login, then exit
+npm start         # then open http://localhost:3000
 ```
 
-Only the AI Agent blocks need Claude credentials. Input, Function and Output blocks work without them.
+AI Agent blocks run `claude -p` on your machine, using your Claude account. Each call has no tools (text in, text out), loads no MCP servers and isn't saved to your session history.
 
-> If Claude Code warns that its own `/login` is expiring, run `/login` there first. Otherwise Claude Code could switch to the `ant auth login` sign-in.
+Optional settings (environment variables):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PORT` | `3000` | Port for the web page |
+| `CLAUDE_MODEL` | CLI default | Model for agent blocks, e.g. `opus` or `sonnet` |
+| `CLAUDE_BIN` | `claude` | Path to the claude command, if it isn't on your PATH |
+| `AGENT_TIMEOUT_MS` | `300000` | Stop an agent call after this long |
+
+The server only listens on `localhost`, because it runs Claude on your account.
 
 ## Using the canvas
 
@@ -30,5 +40,3 @@ Only the AI Agent blocks need Claude credentials. Input, Function and Output blo
 - **Add:** use the toolbar, or double-click empty space.
 - **Delete:** click a block or a wire, then press Delete (or use the × on a block).
 - Your canvas saves in the browser automatically. **Export** and **Import** save and load it as a JSON file.
-
-AI Agent blocks use the `claude-opus-5-5` model. The model and the request settings are in `server.js`.

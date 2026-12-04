@@ -1,16 +1,18 @@
-// Small server: serves the canvas UI and runs AI Agent nodes through Claude.
+// Small server: serves the canvas UI and runs AI Agent nodes through the local `claude` CLI.
+// No API key needed: the CLI uses whatever account you're signed in to with `claude` (/login).
 import http from "node:http";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
+import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import Anthropic from "@anthropic-ai/sdk";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.join(here, "public");
 const PORT = Number(process.env.PORT) || 3000;
-
-// Reads ANTHROPIC_API_KEY, or a profile from `ant auth login`.
-const client = new Anthropic();
+const CLAUDE_BIN = process.env.CLAUDE_BIN || "claude";
+const CLAUDE_MODEL = process.env.CLAUDE_MODEL || ""; // empty = the CLI's default model
+const AGENT_TIMEOUT_MS = Number(process.env.AGENT_TIMEOUT_MS) || 5 * 60 * 1000;
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -31,36 +33,63 @@ async function readBody(req) {
   return JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
 }
 
-async function runAgent({ instructions, input, effort }) {
-  const response = await client.beta.messages.create({
-    model: "claude-opus-5-5",
-    max_tokens: 16000,
-    output_config: { effort: ["low", "medium", "high"].includes(effort) ? effort : "medium" },
-    // If a safety classifier declines, the API retries on a suitable fallback model.
-    betas: ["server-side-fallback-2026-07-01"],
-    fallbacks: "default",
-    system:
-      (instructions?.trim() || "You are a helpful assistant.") +
-      "\n\nYou are one step in a data pipeline. Reply with only the output for the next step, no preamble.",
-    messages: [{ role: "user", content: String(input ?? "") || "(no input)" }],
-  });
+function runAgent({ instructions, input, effort }) {
+  const system =
+    (instructions?.trim() || "You are a helpful assistant.") +
+    "\n\nYou are one step in a data pipeline. Reply with only the output for the next step, no preamble.";
 
-  if (response.stop_reason === "refusal") {
-    throw new Error("The model declined this request.");
-  }
-  const text = response.content
-    .filter((b) => b.type === "text")
-    .map((b) => b.text)
-    .join("");
-  return { output: text, stopReason: response.stop_reason };
+  const args = [
+    "-p",
+    "--output-format", "json",
+    "--system-prompt", system,
+    "--tools", "",               // plain text in, text out: no file or shell access
+    "--strict-mcp-config",       // don't load your MCP servers for these calls
+    "--no-session-persistence",  // don't fill your session history with pipeline runs
+    "--effort", ["low", "medium", "high"].includes(effort) ? effort : "medium",
+  ];
+  if (CLAUDE_MODEL) args.push("--model", CLAUDE_MODEL);
+
+  return new Promise((resolve, reject) => {
+    // Arguments are passed directly (no shell), and the input goes in on stdin.
+    const child = spawn(CLAUDE_BIN, args, { cwd: os.tmpdir(), stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    const timer = setTimeout(() => {
+      child.kill("SIGTERM");
+      reject(new Error(`The claude CLI took longer than ${AGENT_TIMEOUT_MS / 1000}s and was stopped.`));
+    }, AGENT_TIMEOUT_MS);
+
+    child.stdout.on("data", (d) => (stdout += d));
+    child.stderr.on("data", (d) => (stderr += d));
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      reject(new Error(err.code === "ENOENT"
+        ? `Couldn't find the "${CLAUDE_BIN}" command. Install Claude Code, or set CLAUDE_BIN to its path.`
+        : err.message));
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      let parsed = null;
+      try { parsed = JSON.parse(stdout); } catch {}
+      if (parsed && !parsed.is_error && typeof parsed.result === "string") {
+        return resolve({ output: parsed.result });
+      }
+      const detail = (parsed?.result || stderr || stdout || `exit code ${code}`).toString().trim();
+      const hint = /log ?in|auth|credential|api key/i.test(detail)
+        ? " Run `claude` in a terminal and sign in with /login, then try again."
+        : "";
+      reject(new Error(`claude CLI failed: ${detail.slice(0, 500)}${hint}`));
+    });
+
+    child.stdin.end(String(input ?? "") || "(no input)");
+  });
 }
 
 const server = http.createServer(async (req, res) => {
   try {
     if (req.method === "POST" && req.url === "/api/agent") {
       const body = await readBody(req);
-      const result = await runAgent(body);
-      return sendJson(res, 200, result);
+      return sendJson(res, 200, await runAgent(body));
     }
 
     if (req.method === "GET") {
@@ -79,19 +108,12 @@ const server = http.createServer(async (req, res) => {
 
     sendJson(res, 405, { error: "Method not allowed" });
   } catch (err) {
-    let message = err?.message || String(err);
-    if (err instanceof Anthropic.AuthenticationError || /authentication method/i.test(message)) {
-      message = "No valid Claude credentials. Run `ant auth login` or set ANTHROPIC_API_KEY, then restart the server.";
-    } else if (err instanceof Anthropic.RateLimitError) {
-      message = "Rate limited by the Claude API, try again shortly.";
-    } else if (err instanceof Anthropic.APIError) {
-      message = `Claude API error (${err.status}): ${err.message}`;
-    }
     console.error(err);
-    sendJson(res, 500, { error: message });
+    sendJson(res, 500, { error: err?.message || String(err) });
   }
 });
 
-server.listen(PORT, () => {
+// Bind to localhost only: this server runs the claude CLI on your account.
+server.listen(PORT, "127.0.0.1", () => {
   console.log(`Flow Canvas running at http://localhost:${PORT}`);
 });
