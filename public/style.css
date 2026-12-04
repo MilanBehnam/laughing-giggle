@@ -100,7 +100,9 @@ button, select, textarea, input { font: inherit; color: inherit; }
 .node .title {
   flex: 1; min-width: 0; border: none; background: transparent; font-weight: 600; padding: 0;
 }
-.node .title:focus { outline: none; border-bottom: 1px dashed var(--muted); }
+.node .title { cursor: text; border-bottom: 1px solid transparent; }
+.node .title:hover { border-bottom-color: var(--border); }
+.node .title:focus { outline: none; border-bottom: 1px solid var(--accent); }
 .node .del { border: none; background: none; cursor: pointer; color: var(--muted); font-size: 16px; line-height: 1; }
 .node .del:hover { color: var(--error); }
 

@@ -27,11 +27,11 @@
       hasOut: true,
       defaults: () => ({ title: "Function", code: "return input;" }),
       fields: [{ key: "code", label: "JavaScript (function body)", kind: "code", rows: 5 }],
-      help: "Use `input` (first incoming value) or `inputs` (all values, in wire order). Can use await.",
-      run: async (node, inputs) => {
+      help: "Use `input` (first incoming value), `inputs` (all, in wire order) or `byName[\"Block name\"]`. Can use await.",
+      run: async (node, inputs, memory, byName) => {
         const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-        const fn = new AsyncFunction("input", "inputs", node.data.code);
-        return fn(inputs[0], inputs);
+        const fn = new AsyncFunction("input", "inputs", "byName", node.data.code);
+        return fn(inputs[0], inputs, byName);
       },
     },
     agent: {
@@ -100,12 +100,16 @@
 
   // ---------- Persistence ----------
   let saveTimer;
+  function saveNow() {
+    clearTimeout(saveTimer);
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...state, view })); } catch {}
+  }
   function save() {
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => {
-      try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...state, view })); } catch {}
-    }, 200);
+    saveTimer = setTimeout(saveNow, 200);
   }
+  // Don't lose the last few edits if the tab is closed or reloaded right away.
+  window.addEventListener("pagehide", saveNow);
   function load(data) {
     state = {
       nodes: (data.nodes || []).filter((n) => TYPES[n.type]),
@@ -161,7 +165,16 @@
     const title = document.createElement("input");
     title.className = "title";
     title.value = node.data.title ?? type.label;
+    title.placeholder = "Name this block";
+    title.title = "Click to rename";
+    title.spellcheck = false;
     title.addEventListener("input", () => { node.data.title = title.value; save(); });
+    title.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === "Escape") { e.preventDefault(); title.blur(); }
+    });
+    title.addEventListener("blur", () => {
+      if (!title.value.trim()) { title.value = uniqueName(type.label, node.id); node.data.title = title.value; save(); }
+    });
     const del = document.createElement("button");
     del.className = "del";
     del.title = "Delete node";
@@ -238,11 +251,11 @@
     }
 
     head.addEventListener("pointerdown", (e) => {
-      if (e.target === title && document.activeElement === title) return;
-      if (e.target === del) return;
+      if (e.target === title || e.target === del) return; // click the name to rename it
       startNodeDrag(e, node);
     });
     el.addEventListener("pointerdown", () => select("node", node.id));
+    head.addEventListener("dblclick", (e) => { e.stopPropagation(); title.focus(); title.select(); });
 
     nodesEl.append(el);
     updateNodeResult(node.id);
@@ -304,12 +317,23 @@
   // ---------- Mutations ----------
   function addNode(type, pos) {
     const node = { id: uid(), type, x: Math.round(pos.x), y: Math.round(pos.y), data: TYPES[type].defaults() };
+    node.data.title = uniqueName(TYPES[type].label);
     state.nodes.push(node);
     renderNode(node);
     renderWires();
     select("node", node.id);
     save();
+    const t = nodesEl.querySelector(`.node[data-id="${node.id}"] .title`);
+    t?.focus();
+    t?.select();
     return node;
+  }
+  function uniqueName(base, exceptId) {
+    const taken = new Set(state.nodes.filter((n) => n.id !== exceptId).map((n) => (n.data.title || "").trim()));
+    if (!taken.has(base)) return base;
+    let i = 2;
+    while (taken.has(`${base} ${i}`)) i++;
+    return `${base} ${i}`;
   }
   function deleteNode(id) {
     state.nodes = state.nodes.filter((n) => n.id !== id);
@@ -521,11 +545,13 @@
           memory = memory.map(toText).filter((t) => t.trim());
         }
         const inputs = await Promise.all(incoming.map((e) => runNode(e.from)));
+        const byName = {};
+        incoming.forEach((e, i) => { byName[(findNode(e.from).data.title || "").trim()] = inputs[i]; });
         results.set(id, { running: true });
         updateNodeResult(id);
         renderWires();
         try {
-          const value = await TYPES[node.type].run(node, inputs, memory);
+          const value = await TYPES[node.type].run(node, inputs, memory, byName);
           results.set(id, { value });
           return value;
         } catch (err) {
@@ -630,7 +656,7 @@
         { id: "ag2", type: "agent", x: 640, y: 200, data: { title: "Reply writer",
           instructions: "Write a short, warm reply from the store to this customer review (2-3 sentences).", effort: "medium" } },
         { id: "fn2", type: "function", x: 960, y: 20, data: { title: "Build report",
-          code: "const [sentiment, reply] = inputs;\nreturn `Sentiment: ${sentiment.trim()}\\n\\nSuggested reply:\\n${reply.trim()}`;" } },
+          code: "const sentiment = byName[\"Sentiment agent\"];\nconst reply = byName[\"Reply writer\"];\nreturn `Sentiment: ${sentiment.trim()}\\n\\nSuggested reply:\\n${reply.trim()}`;" } },
         { id: "out1", type: "output", x: 1280, y: 40, data: { title: "Report" } },
         { id: "mem1", type: "memory", x: 320, y: -300, data: { title: "Store memory",
           text: "We are \"Nova Audio\", an online headphone store. Sign replies as \"The Nova Audio team\".", global: false } },

@@ -5,7 +5,7 @@ A canvas where you place blocks and wire them together. Data flows from left to 
 | Block | What it does |
 |---|---|
 | **Input** | A text value that starts the flow. |
-| **Function** | Your own JavaScript. Use `input` (the first incoming value) or `inputs` (all incoming values, in wire order) and `return` a result. `await` works too. |
+| **Function** | Your own JavaScript. Use `input` (the first incoming value), `inputs` (all incoming values, in wire order) or `byName["Block name"]` (an incoming value by the name of the block it came from) and `return` a result. `await` works too. |
 | **AI Agent** | Sends whatever comes in to Claude with your instructions, and passes Claude's reply on. |
 | **Memory** | Basic instructions for AI agents, like a tone or facts about your business. Wire it into AI Agent blocks and they follow it as background rules, not as input. Tick *Apply to every AI agent* to cover all agents without wires. |
 | **Output** | Shows the final result. |
@@ -37,6 +37,7 @@ The server only listens on `localhost`, because it runs Claude on your account.
 ## Using the canvas
 
 - **Connect:** drag from a block's right dot onto another block.
+- **Name:** click a block's name (or double-click its header) and type. Press Enter when done.
 - **Move:** drag a block by its header. Drag empty space to pan; scroll to zoom.
 - **Add:** use the toolbar, or double-click empty space.
 - **Delete:** click a block or a wire, then press Delete (or use the × on a block).
