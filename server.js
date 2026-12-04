@@ -6,7 +6,6 @@ import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.join(here, "public");
@@ -172,7 +171,21 @@ async function fetchUrl({ url, method, body, format }) {
 }
 
 // Pull the text out of a PDF, page by page.
+// The PDF reader is loaded on first use, so the app still starts if `npm install` hasn't been run.
+let pdfjs;
+async function loadPdfjs() {
+  if (!pdfjs) {
+    try {
+      pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+    } catch {
+      throw new Error("The PDF reader isn't installed. Stop the app, run `npm install` in its folder, then `npm start` again.");
+    }
+  }
+  return pdfjs;
+}
+
 async function pdfToText(bytes) {
+  const { getDocument } = await loadPdfjs();
   let doc;
   try {
     doc = await getDocument({ data: new Uint8Array(bytes), isEvalSupported: false, useSystemFonts: true }).promise;
@@ -250,4 +263,5 @@ const server = http.createServer(async (req, res) => {
 // Bind to localhost only: this server runs the claude CLI on your account.
 server.listen(PORT, "127.0.0.1", () => {
   console.log(`Flow Canvas running at http://localhost:${PORT}`);
+  loadPdfjs().catch(() => console.warn("Note: PDF support is off until you run `npm install`."));
 });
