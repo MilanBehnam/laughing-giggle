@@ -7,6 +7,7 @@ A canvas where you place blocks and wire them together. Data flows from left to 
 | **Input** | Where data comes in. Pick a source: **Text** (type it), **Web URL** (fetches a page or API when the flow runs: readable text, raw, or parsed JSON; a link to a PDF gives its text), or **PDF document** (choose a file, or drop PDFs onto the canvas). For Web URL, put `{{input}}` in the address to insert an incoming value, leave the address empty to use the incoming value as the URL, or use POST to send the incoming value as the body. |
 | **Function** | Your own JavaScript. Use `input` (the first incoming value), `inputs` (all incoming values, in wire order) or `byName["Block name"]` (an incoming value by the name of the block it came from) and `return` a result. `await` works too. |
 | **AI Agent** | Sends whatever comes in to Claude with your instructions, and passes Claude's reply on. Pick an **Answer format**: **Free text**; **Fields**, where you list the exact fields the answer must have, one per line as `name: type - description` (types: `text`, `number`, `yes/no`, options like `Junior \| Medior \| Senior`, or a list written as `[]` or `list` (text), `number[]`, `list of yes/no` or `[A \| B \| C]`), and the next blocks get structured data (`input.level` in a Function; PDF forms fill fields with the same names); or **One choice from a list**, where the answer is always exactly one of your choices. Wired to a PDF Output with a form template, the agent can copy that template's fields with one click. |
+| **MCP** | Works with another app (Google Docs, Notion, GitHub, …) through an MCP server. Pick the app, tick the **tools it may use** (reading tools are ticked by default; tools that can change things are labeled and start unticked), and say what to do, e.g. *"Read the Google Doc https://… and return its full text"* or *"In the Google Doc https://…, replace the Summary section with the incoming text."* Reading returns the content; changes return a summary of what changed, plus which tools were used. Has the same Answer format options as AI Agent. |
 | **Memory** | Basic instructions for AI agents, like a tone or facts about your business. Wire it into AI Agent blocks and they follow it as background rules, not as input. Tick *Apply to every AI agent* to cover all agents without wires. |
 | **Output** | Shows the final result, or **saves it as a PDF**. Give a PDF output a **template PDF** to keep your own design: if the template has fillable form fields, they're filled in by name (send a JSON object with the field names, or wire in blocks named after the fields); if it doesn't (a letterhead, a branded page), its pages stay as the background and the text is written inside the margins you set, flowing onto more pages. Markdown `#` headings and `-` bullets are formatted. |
 
@@ -36,6 +37,20 @@ Optional settings (environment variables):
 The server only listens on `localhost`, because it runs Claude on your account.
 
 Templates and generated PDFs are kept on your computer in the `data/` folder (set `FLOW_DATA_DIR` to use another folder). Each run saves a new PDF there, so nothing gets overwritten.
+
+**Connecting apps (MCP)**
+
+MCP blocks use the MCP servers you've set up in Claude Code, plus an optional `mcp.json` in this folder.
+
+- Add a server for all your projects: `claude mcp add --scope user <name> …` (see `claude mcp add --help`). Servers added with the default local scope only show up when added from inside this app's folder.
+- Connectors you've connected on claude.ai (for example Google Drive or Docs) can show up too, when you're signed in to Claude Code with the same account. Check with `claude mcp list`.
+- If a server needs signing in, run `claude mcp login "<name>"` (or `/mcp` inside `claude`).
+- Or list servers only for this app in `mcp.json` here (same format as Claude Code's `.mcp.json`: `{"mcpServers": {"name": {...}}}`). It's git-ignored because it can contain keys.
+- Click ↻ in an MCP block to reload the list after adding or signing in.
+
+For Google Docs: connect a Google Docs connector or MCP server you trust. Then the flow *MCP: read doc → AI Agent: rewrite → MCP: update doc* reads a document, changes it with Claude, and writes it back. The edit block needs its editing tool ticked (for example a replace or update tool).
+
+An MCP block can only use the tools ticked on it; anything else is refused, and the block shows what was used. Before ticking a tool that can change things, check that the block's instructions only touch what you intend.
 
 **PDF tips**
 - To make a template with fillable fields, add form fields to your PDF in Adobe Acrobat, LibreOffice (export as PDF with "Create PDF form") or a similar editor, and give each field a clear name like `name` or `summary`.

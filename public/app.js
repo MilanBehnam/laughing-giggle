@@ -12,6 +12,23 @@
   const SVG_NS = "http://www.w3.org/2000/svg";
 
   // ---------- Node type definitions ----------
+  // "Answer format" settings shared by AI Agent and MCP blocks.
+  const ANSWER_FORMAT_FIELDS = [
+    { key: "outputType", label: "Answer format", kind: "select", rerender: true,
+      options: [["text", "Free text"], ["fields", "Fields (structured data)"], ["choice", "One choice from a list"]] },
+    { key: "outputFields", label: "Fields, one per line:  name: type - description", kind: "code", rows: 5,
+      placeholder: "title: text - the job title\nyears: number - years of experience required\nremote: yes/no\nlevel: Junior | Medior | Senior\nskills: [] - required skills",
+      when: (n) => n.data.outputType === "fields" },
+    { kind: "templateFieldsButton", when: (n) => n.data.outputType === "fields" },
+    { key: "outputChoices", label: "Choices, one per line", kind: "textarea", rows: 3,
+      placeholder: "positive\nnegative\nmixed", when: (n) => n.data.outputType === "choice" },
+  ];
+  const FORMAT_HELP = {
+    fields: "The answer always has exactly these fields. Types: text, number, yes/no, options like A | B | C, or a list: [] (text), number[], [A | B | C]. " +
+      "Next blocks get the data: in a Function use input.level, a PDF form fills fields with the same names.",
+    choice: "The answer is always exactly one of these choices.",
+  };
+
   const TYPES = {
     input: {
       label: "Input",
@@ -80,25 +97,51 @@
       fields: [
         { key: "instructions", label: "Instructions", kind: "textarea", rows: 4 },
         { key: "effort", label: "Effort", kind: "select", options: ["low", "medium", "high"] },
-        { key: "outputType", label: "Answer format", kind: "select", rerender: true,
-          options: [["text", "Free text"], ["fields", "Fields (structured data)"], ["choice", "One choice from a list"]] },
-        { key: "outputFields", label: "Fields, one per line:  name: type - description", kind: "code", rows: 5,
-          placeholder: "title: text - the job title\nyears: number - years of experience required\nremote: yes/no\nlevel: Junior | Medior | Senior\nskills: list - required skills",
-          when: (n) => n.data.outputType === "fields" },
-        { kind: "templateFieldsButton", when: (n) => n.data.outputType === "fields" },
-        { key: "outputChoices", label: "Choices, one per line", kind: "textarea", rows: 3,
-          placeholder: "positive\nnegative\nmixed", when: (n) => n.data.outputType === "choice" },
+        ...ANSWER_FORMAT_FIELDS,
       ],
-      help: (node) => ({
-        fields: "The answer always has exactly these fields. Types: text, number, yes/no, options like A | B | C, or a list: [] (text), number[], [A | B | C]. " +
-          "Next blocks get the data: in a Function use input.level, a PDF form fills fields with the same names.",
-        choice: "The answer is always exactly one of these choices.",
-      })[node.data.outputType] ||
+      help: (node) => FORMAT_HELP[node.data.outputType] ||
         "Incoming values are joined and sent to Claude with these instructions. Wired Memory blocks are added as background rules.",
       run: async (node, inputs, memory = []) => {
         const input = inputs.map(toText).join("\n\n");
         const schema = agentSchema(node);
         const body = await api("/api/agent", { instructions: node.data.instructions, effort: node.data.effort, input, memory, schema });
+        return node.data.outputType === "choice" ? body.output.choice : body.output;
+      },
+    },
+    mcp: {
+      label: "MCP",
+      hasIn: true,
+      hasOut: true,
+      defaults: () => ({
+        title: "MCP app",
+        server: "",
+        tools: [],
+        instructions: "",
+        effort: "medium",
+        outputType: "text",
+        outputFields: "",
+        outputChoices: "",
+      }),
+      fields: [
+        { kind: "mcpServer" },
+        { kind: "mcpTools", when: (n) => !!n.data.server },
+        { key: "instructions", label: "What to do", kind: "textarea", rows: 4,
+          placeholder: "e.g. Read the Google Doc https://docs.google.com/document/d/… and return its full text.\n" +
+            "or: In the Google Doc …, replace the Summary section with the incoming text." },
+        { key: "effort", label: "Effort", kind: "select", options: ["low", "medium", "high"] },
+        ...ANSWER_FORMAT_FIELDS,
+      ],
+      help: (node) => FORMAT_HELP[node.data.outputType] ||
+        "Claude does this using the app's tools, and can only use the tools ticked above. Incoming values are passed along. " +
+        "Reading returns the content; changing something returns a summary of what changed.",
+      run: async (node, inputs, memory = []) => {
+        const input = inputs.map(toText).join("\n\n");
+        const schema = agentSchema(node);
+        const body = await api("/api/mcp/run", {
+          server: node.data.server, tools: node.data.tools, instructions: node.data.instructions,
+          effort: node.data.effort, input, memory, schema,
+        });
+        mcpRunInfo.set(node.id, { used: body.used, blocked: body.blocked });
         return node.data.outputType === "choice" ? body.output.choice : body.output;
       },
     },
@@ -180,6 +223,7 @@
   const view = { x: 40, y: 40, k: 1 };
   let selected = null; // { kind: "node" | "edge", id }
   const results = new Map(); // nodeId -> { value?, error? }
+  const mcpRunInfo = new Map(); // nodeId -> { used, blocked } from the last MCP run
   let running = false;
 
   const uid = () => Math.random().toString(36).slice(2, 10);
@@ -279,7 +323,7 @@
   // Show or hide an agent's "use template fields" button when its wiring changes.
   function refreshFieldsButton(agentId) {
     const n = findNode(agentId);
-    if (n?.type === "agent" && n.data.outputType === "fields") rerenderNode(n);
+    if ((n?.type === "agent" || n?.type === "mcp") && n.data.outputType === "fields") rerenderNode(n);
   }
   function fieldLine(f) {
     if (f.type === "checkbox") return `${f.name}: yes/no`;
@@ -426,6 +470,8 @@
       if (f.when && !f.when(node)) continue;
       if (f.kind === "pdf") { body.append(renderPdfField(node)); continue; }
       if (f.kind === "template") { body.append(renderTemplateField(node)); continue; }
+      if (f.kind === "mcpServer") { body.append(renderMcpServerField(node)); continue; }
+      if (f.kind === "mcpTools") { body.append(renderMcpToolsField(node)); continue; }
       if (f.kind === "templateFieldsButton") {
         const fields = connectedTemplateFields(node);
         if (!fields.length) continue;
@@ -639,6 +685,117 @@
     state.edges.filter((e) => e.to === node.id).forEach((e) => refreshFieldsButton(e.from));
   }
 
+  // ---------- MCP block fields ----------
+  let mcpList = null;        // { servers: [{ name, status, tools }] }
+  let mcpLoading = null;     // Promise while loading
+  let mcpError = "";
+  function loadMcpList(refresh = false) {
+    if (mcpLoading) return mcpLoading;
+    mcpLoading = api("/api/mcp/list", { refresh })
+      .then((list) => { mcpList = list; mcpError = ""; })
+      .catch((err) => { mcpError = err.message; })
+      .finally(() => {
+        mcpLoading = null;
+        state.nodes.filter((n) => n.type === "mcp").forEach(rerenderNode);
+      });
+    return mcpLoading;
+  }
+
+  // Tool names that only look at things. Everything else is treated as able to make changes.
+  const READ_TOOL = /^(get|read|list|search|find|fetch|query|view|show|describe|export|download|lookup|retrieve|count|check|status|whoami|me)(_|-|[A-Z]|$)/i;
+  const isReadTool = (name) => READ_TOOL.test(name) || /(_|^)(get|read|list|search|fetch)(_|$)/i.test(name);
+
+  function renderMcpServerField(node) {
+    const box = document.createElement("div");
+    box.className = "mcp-box";
+    box.append(Object.assign(document.createElement("label"), { textContent: "App (MCP server)" }));
+    const row = document.createElement("div");
+    row.className = "row";
+    const select = document.createElement("select");
+    const refresh = Object.assign(document.createElement("button"), { type: "button", textContent: "↻", title: "Reload the list of apps" });
+    refresh.addEventListener("click", () => loadMcpList(true));
+    row.append(select, refresh);
+    box.append(row);
+    const note = Object.assign(document.createElement("div"), { className: "help" });
+
+    if (!mcpList) {
+      select.add(new Option(mcpLoading || !mcpError ? "Loading apps…" : "Couldn't load apps", ""));
+      select.disabled = true;
+      note.textContent = mcpError;
+      if (!mcpLoading && !mcpError) loadMcpList();
+    } else {
+      const servers = mcpList.servers;
+      select.add(new Option(servers.length ? "Choose an app…" : "No MCP servers set up", ""));
+      const dot = (st) => (st === "connected" ? "● " : "○ ");
+      for (const srv of servers) select.add(new Option(`${dot(srv.status)}${srv.name}${srv.status === "connected" ? "" : ` (${srv.status})`}`, srv.name));
+      if (node.data.server && !servers.some((s) => s.name === node.data.server)) {
+        select.add(new Option(`${node.data.server} (not found)`, node.data.server));
+      }
+      select.value = node.data.server || "";
+      const current = servers.find((s) => s.name === node.data.server);
+      if (!servers.length) {
+        note.textContent = "Add one in a terminal, e.g. claude mcp add --scope user …, or put an mcp.json in the app's folder. Then click ↻.";
+      } else if (current && current.status === "needs-auth") {
+        note.textContent = `Sign in first: run  claude mcp login "${current.name}"  in a terminal, then click ↻.`;
+      } else if (current && current.status !== "connected") {
+        note.textContent = `This app isn't connected (${current.status}). Check it with  claude mcp list , then click ↻.`;
+      }
+      select.addEventListener("change", () => {
+        node.data.server = select.value;
+        const srv = servers.find((s) => s.name === select.value);
+        node.data.tools = (srv?.tools || []).filter(isReadTool); // start with only the reading tools
+        // A block still named "MCP" takes the app's name.
+        if (!node.data.title || /^MCP( app)?( \d+)?$/.test(node.data.title)) node.data.title = uniqueName(select.value || "MCP", node.id);
+        results.delete(node.id);
+        rerenderNode(node);
+        save();
+      });
+    }
+    if (note.textContent) box.append(note);
+    return box;
+  }
+
+  function renderMcpToolsField(node) {
+    const box = document.createElement("div");
+    box.className = "mcp-box";
+    const srv = mcpList?.servers.find((s) => s.name === node.data.server);
+    const tools = srv?.tools || [];
+    const chosen = new Set(node.data.tools || []);
+    box.append(Object.assign(document.createElement("label"), { textContent: `Tools it may use (${chosen.size} of ${tools.length})` }));
+    if (!srv) return box;
+    if (!tools.length) {
+      box.append(Object.assign(document.createElement("div"), { className: "help", textContent: "This app has no tools available right now." }));
+      return box;
+    }
+    const list = document.createElement("div");
+    list.className = "tool-list";
+    for (const t of tools) {
+      const row = document.createElement("label");
+      row.className = "check";
+      const cb = Object.assign(document.createElement("input"), { type: "checkbox", checked: chosen.has(t) });
+      cb.addEventListener("change", () => {
+        const set = new Set(node.data.tools || []);
+        cb.checked ? set.add(t) : set.delete(t);
+        node.data.tools = tools.filter((x) => set.has(x));
+        rerenderNode(node);
+        save();
+      });
+      row.append(cb, document.createTextNode(" " + t));
+      if (!isReadTool(t)) row.append(Object.assign(document.createElement("span"), { className: "changes", textContent: "can change things" }));
+      list.append(row);
+    }
+    const quick = document.createElement("div");
+    quick.className = "row";
+    const set = (pick) => () => { node.data.tools = tools.filter(pick); rerenderNode(node); save(); };
+    for (const [text, pick] of [["Read only", isReadTool], ["All", () => true], ["None", () => false]]) {
+      const b = Object.assign(document.createElement("button"), { type: "button", textContent: text });
+      b.addEventListener("click", set(pick));
+      quick.append(b);
+    }
+    box.append(list, quick);
+    return box;
+  }
+
   function readAsBase64(file) {
     return new Promise((resolve, reject) => {
       const r = new FileReader();
@@ -699,6 +856,13 @@
     } else {
       res.textContent = toText(r.value) || "(empty)";
       res.classList.add("filled");
+      const info = mcpRunInfo.get(id);
+      if (info) {
+        const parts = [];
+        parts.push(info.used?.length ? `Used: ${info.used.join(", ")}` : "No tools used");
+        if (info.blocked?.length) parts.push(`Blocked (not ticked): ${info.blocked.join(", ")}`);
+        res.append(Object.assign(document.createElement("div"), { className: "help tools-used", textContent: parts.join(" · ") }));
+      }
     }
   }
 
@@ -923,6 +1087,7 @@
       { label: "Input: PDF document", action: add("input", { source: "pdf", title: "PDF" }) },
       { label: "Function", action: add("function") },
       { label: "AI Agent", action: add("agent") },
+      { label: "MCP app (Google Docs, …)", action: add("mcp") },
       { label: "Memory", action: add("memory") },
       { label: "Output", action: add("output") },
       { label: "Output: PDF file", action: add("output", { saveAs: "pdf", title: "PDF" }) },
@@ -1114,7 +1279,7 @@
       seen.add(cur);
       state.edges.filter((e) => e.to === cur).forEach((e) => stack.push(e.from));
     }
-    if ([...seen].some((n) => findNode(n)?.type === "agent")) {
+    if ([...seen].some((n) => ["agent", "mcp"].includes(findNode(n)?.type))) {
       state.nodes.filter((n) => n.type === "memory" && n.data.global).forEach((n) => seen.add(n.id));
     }
     return seen;
@@ -1128,7 +1293,7 @@
     const runBtn = document.getElementById("run");
     runBtn.disabled = true;
     const scope = targetId ? upstreamOf(targetId) : new Set(state.nodes.map((n) => n.id));
-    scope.forEach((id) => { results.delete(id); updateNodeResult(id); });
+    scope.forEach((id) => { results.delete(id); mcpRunInfo.delete(id); updateNodeResult(id); });
 
     const order = targetId ? [targetId] : topoOrder();
     const done = new Map(); // id -> Promise<value>
@@ -1143,7 +1308,7 @@
         let incoming = state.edges.filter((e) => e.to === id);
         // For AI agents, Memory blocks are background rules, not input.
         let memory = [];
-        if (node.type === "agent") {
+        if (node.type === "agent" || node.type === "mcp") {
           const isMem = (e) => findNode(e.from)?.type === "memory";
           const wired = incoming.filter(isMem).map((e) => e.from);
           incoming = incoming.filter((e) => !isMem(e));

@@ -14,6 +14,7 @@
   --memory: #d9488f;
   --web: #0f9aa8;
   --pdf: #c2410c;
+  --mcp: #334155;
   --error: #d64545;
 }
 @media (prefers-color-scheme: dark) {
@@ -181,3 +182,14 @@ button, select, textarea, input { font: inherit; color: inherit; }
 .node .result .row { margin: 6px 0 4px; }
 .node .result .warn { color: var(--function); font-size: 11px; margin-top: 3px; }
 .node[data-type="output"].pdf-out .kind { background: var(--pdf); }
+
+.node[data-type="mcp"] .kind { background: var(--mcp); }
+@media (prefers-color-scheme: dark) { .node[data-type="mcp"] .kind { background: #64748b; } }
+.node .mcp-box { display: flex; flex-direction: column; gap: 6px; }
+.node .mcp-box .row select { flex: 1; min-width: 0; }
+.node .tool-list { display: flex; flex-direction: column; gap: 3px; max-height: 170px; overflow: auto;
+  background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 6px; }
+.node .tool-list .check { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11.5px; }
+.node .tool-list .changes { margin-left: auto; font-family: system-ui, sans-serif; font-size: 10px; color: var(--function);
+  border: 1px solid currentColor; border-radius: 4px; padding: 0 4px; }
+.node .result .tools-used { margin-top: 6px; }

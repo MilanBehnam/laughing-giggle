@@ -56,6 +56,142 @@ function checkSchema(schema) {
   return text;
 }
 
+// ---------- MCP: blocks that use other apps through MCP servers ----------
+// MCP servers come from your Claude Code setup (`claude mcp add --scope user …`, claude.ai connectors)
+// plus an optional mcp.json in this folder, just for this app.
+const MCP_CONFIG = path.resolve(process.env.FLOW_MCP_CONFIG || path.join(here, "mcp.json"));
+const mcpToolPrefix = (server) => `mcp__${server.replace(/[^a-zA-Z0-9_-]/g, "_")}__`;
+
+async function mcpConfigArgs() {
+  try {
+    await fs.access(MCP_CONFIG);
+    return ["--mcp-config", MCP_CONFIG];
+  } catch {
+    return [];
+  }
+}
+
+// Start the claude CLI with stream-json output and collect what happens.
+function runClaudeStream(args, stdinText, { stopAfterInit = false, timeoutMs = AGENT_TIMEOUT_MS } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(CLAUDE_BIN, ["-p", "--output-format", "stream-json", "--verbose", ...args],
+      { cwd: here, stdio: ["pipe", "pipe", "pipe"] });
+    const out = { init: null, toolUses: [], toolErrors: [], result: null };
+    let buffer = "", stderr = "", finished = false;
+    const finish = (fn) => { if (!finished) { finished = true; clearTimeout(timer); fn(); } };
+    const timer = setTimeout(() => {
+      child.kill("SIGTERM");
+      finish(() => reject(new Error(`The claude CLI took longer than ${Math.round(timeoutMs / 1000)}s and was stopped.`)));
+    }, timeoutMs);
+
+    const handle = (line) => {
+      let e;
+      try { e = JSON.parse(line); } catch { return; }
+      if (e.type === "system" && e.subtype === "init") {
+        out.init = e;
+        if (stopAfterInit) { child.kill("SIGTERM"); finish(() => resolve(out)); }
+      } else if (e.type === "assistant") {
+        for (const b of e.message?.content || []) if (b.type === "tool_use") out.toolUses.push(b.name);
+      } else if (e.type === "user") {
+        for (const b of e.message?.content || []) {
+          if (b.type === "tool_result" && b.is_error) {
+            const text = Array.isArray(b.content) ? b.content.map((c) => c.text || "").join(" ") : String(b.content || "");
+            out.toolErrors.push(text.slice(0, 300));
+          }
+        }
+      } else if (e.type === "result") {
+        out.result = e;
+      }
+    };
+    child.stdout.on("data", (d) => {
+      buffer += d;
+      let i;
+      while ((i = buffer.indexOf("\n")) >= 0) { handle(buffer.slice(0, i)); buffer = buffer.slice(i + 1); }
+    });
+    child.stderr.on("data", (d) => (stderr += d));
+    child.on("error", (err) => finish(() => reject(new Error(err.code === "ENOENT"
+      ? `Couldn't find the "${CLAUDE_BIN}" command. Install Claude Code, or set CLAUDE_BIN to its path.`
+      : err.message))));
+    child.on("close", (code) => finish(() => {
+      if (buffer.trim()) handle(buffer);
+      if (out.result || (stopAfterInit && out.init)) return resolve(out);
+      const detail = (stderr || `exit code ${code}`).trim();
+      reject(new Error(`claude CLI failed: ${detail.slice(0, 500)}`));
+    }));
+    child.stdin.end(stdinText || "(no input)");
+  });
+}
+
+// Which MCP servers and tools are available. Starts the CLI, reads its startup report, and stops it.
+let mcpCache = null;
+async function listMcp({ refresh } = {}) {
+  if (mcpCache && !refresh && Date.now() - mcpCache.at < 5 * 60 * 1000) return mcpCache.data;
+  const run = await runClaudeStream(
+    [...(await mcpConfigArgs()), "--tools", "", "--no-session-persistence", "--max-turns", "1"],
+    "Reply with OK.",
+    { stopAfterInit: true, timeoutMs: 90 * 1000 },
+  );
+  const tools = run.init?.tools || [];
+  const servers = (run.init?.mcp_servers || []).map((srv) => {
+    const prefix = mcpToolPrefix(srv.name);
+    return {
+      name: srv.name,
+      status: srv.status, // connected, failed, needs-auth, pending, …
+      tools: tools.filter((t) => t.startsWith(prefix)).map((t) => t.slice(prefix.length)).sort(),
+    };
+  });
+  const data = { servers, configFile: MCP_CONFIG };
+  mcpCache = { at: Date.now(), data };
+  return data;
+}
+
+async function runMcp({ server, tools, instructions, input, effort, memory, schema }) {
+  if (!server) throw new Error("Choose an app (MCP server) first.");
+  const allowed = (Array.isArray(tools) ? tools : []).map((t) => mcpToolPrefix(server) + String(t));
+  if (!allowed.length) throw new Error("Tick at least one tool this block may use.");
+  const schemaText = checkSchema(schema);
+  const notes = (Array.isArray(memory) ? memory : []).map((m) => String(m).trim()).filter(Boolean);
+  const system =
+    (notes.length ? "Background instructions (memory). Always follow these:\n" + notes.map((m) => `- ${m}`).join("\n") + "\n\n" : "") +
+    `You work with the app "${server}" through its tools. You may only use these tools: ${tools.join(", ")}. ` +
+    "If the task needs a tool you can't use, say so plainly and don't try to work around it.\n\n" +
+    "Your task:\n" + (instructions?.trim() || "Do what the input asks.") +
+    "\n\nYou are one step in a data pipeline. When the task is to read or fetch something, reply with that content in full. " +
+    "When you change something, reply with a short summary of exactly what changed. No preamble.";
+
+  const args = [
+    ...(await mcpConfigArgs()),
+    "--system-prompt", system,
+    "--tools", "", // no file or shell access, only the allowed MCP tools
+    "--allowedTools", ...allowed,
+    "--no-session-persistence",
+    "--effort", ["low", "medium", "high"].includes(effort) ? effort : "medium",
+  ];
+  if (CLAUDE_MODEL) args.push("--model", CLAUDE_MODEL);
+  if (schemaText) args.push("--json-schema", schemaText);
+
+  const run = await runClaudeStream(args, String(input ?? ""));
+  const srv = (run.init?.mcp_servers || []).find((x) => x.name === server);
+  if (!srv) throw new Error(`The app "${server}" isn't set up in Claude Code any more. Click ↻ to refresh the list.`);
+  if (srv.status !== "connected") {
+    throw new Error(`"${server}" isn't connected (status: ${srv.status}). ` +
+      (srv.status === "needs-auth" ? `Run \`claude mcp login "${server}"\` in a terminal, or sign in with /mcp in claude.` : "Check it with `claude mcp list`."));
+  }
+  const r = run.result;
+  const prefix = mcpToolPrefix(server);
+  const used = [...new Set(run.toolUses)].filter((t) => t.startsWith(prefix)).map((t) => t.slice(prefix.length));
+  const blocked = [...new Set((r?.permission_denials || []).map((d) => d.tool_name))].map((t) => t.startsWith(prefix) ? t.slice(prefix.length) : t);
+  if (!r || r.is_error) throw new Error(`The MCP step failed: ${String(r?.result || "no answer").slice(0, 400)}`);
+
+  let output = r.result;
+  if (schemaText) {
+    output = r.structured_output;
+    if (output === undefined) { try { output = JSON.parse(r.result); } catch {} }
+    if (!output || typeof output !== "object") throw new Error("The answer didn't come back in the requested format.");
+  }
+  return { output, used, blocked };
+}
+
 function runAgent({ instructions, input, effort, memory, schema }) {
   const schemaText = checkSchema(schema);
   const notes = (Array.isArray(memory) ? memory : [])
@@ -339,6 +475,12 @@ const server = http.createServer(async (req, res) => {
       const pdf = await pdfToText(bytes);
       if (pdf.empty) throw new Error("This PDF has no selectable text (it may be scanned images), so there's nothing to read.");
       return sendJson(res, 200, { text: pdf.text, pages: pdf.pages });
+    }
+    if (req.method === "POST" && req.url === "/api/mcp/list") {
+      return sendJson(res, 200, await listMcp(await readBody(req)));
+    }
+    if (req.method === "POST" && req.url === "/api/mcp/run") {
+      return sendJson(res, 200, await runMcp(await readBody(req)));
     }
     if (req.method === "POST" && req.url === "/api/template") {
       return sendJson(res, 200, await saveTemplate(await readBody(req)));
