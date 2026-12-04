@@ -46,7 +46,18 @@ async function readBody(req) {
   return JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
 }
 
-function runAgent({ instructions, input, effort, memory }) {
+// A JSON Schema from the canvas describing the exact answer shape (or none for free text).
+function checkSchema(schema) {
+  if (schema == null) return null;
+  const text = JSON.stringify(schema);
+  if (typeof schema !== "object" || schema.type !== "object" || text.length > 20000) {
+    throw new Error("The agent's output format is invalid.");
+  }
+  return text;
+}
+
+function runAgent({ instructions, input, effort, memory, schema }) {
+  const schemaText = checkSchema(schema);
   const notes = (Array.isArray(memory) ? memory : [])
     .map((m) => String(m).trim())
     .filter(Boolean);
@@ -68,6 +79,7 @@ function runAgent({ instructions, input, effort, memory }) {
     "--effort", ["low", "medium", "high"].includes(effort) ? effort : "medium",
   ];
   if (CLAUDE_MODEL) args.push("--model", CLAUDE_MODEL);
+  if (schemaText) args.push("--json-schema", schemaText); // the answer must match this shape
 
   return new Promise((resolve, reject) => {
     // Arguments are passed directly (no shell), and the input goes in on stdin.
@@ -91,8 +103,17 @@ function runAgent({ instructions, input, effort, memory }) {
       clearTimeout(timer);
       let parsed = null;
       try { parsed = JSON.parse(stdout); } catch {}
+      if (parsed && !parsed.is_error && schemaText) {
+        let data = parsed.structured_output;
+        if (data === undefined) { try { data = JSON.parse(parsed.result); } catch {} }
+        if (data && typeof data === "object") return resolve({ output: data });
+        return reject(new Error("The agent didn't answer in the requested format. Try again, or simplify the fields."));
+      }
       if (parsed && !parsed.is_error && typeof parsed.result === "string") {
         return resolve({ output: parsed.result });
+      }
+      if (/unknown option.*json-schema/i.test(stderr)) {
+        return reject(new Error("Your claude CLI is too old for set output formats. Run `claude update`, then try again."));
       }
       const detail = (parsed?.result || stderr || stdout || `exit code ${code}`).toString().trim();
       const hint = /log ?in|auth|credential|api key/i.test(detail)

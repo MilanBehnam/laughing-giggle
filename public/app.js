@@ -73,16 +73,33 @@
         title: "AI Agent",
         instructions: "Summarize the input in one sentence.",
         effort: "medium",
+        outputType: "text",
+        outputFields: "",
+        outputChoices: "",
       }),
       fields: [
         { key: "instructions", label: "Instructions", kind: "textarea", rows: 4 },
         { key: "effort", label: "Effort", kind: "select", options: ["low", "medium", "high"] },
+        { key: "outputType", label: "Answer format", kind: "select", rerender: true,
+          options: [["text", "Free text"], ["fields", "Fields (structured data)"], ["choice", "One choice from a list"]] },
+        { key: "outputFields", label: "Fields, one per line:  name: type - description", kind: "code", rows: 5,
+          placeholder: "title: text - the job title\nyears: number - years of experience required\nremote: yes/no\nlevel: Junior | Medior | Senior\nskills: list - required skills",
+          when: (n) => n.data.outputType === "fields" },
+        { kind: "templateFieldsButton", when: (n) => n.data.outputType === "fields" },
+        { key: "outputChoices", label: "Choices, one per line", kind: "textarea", rows: 3,
+          placeholder: "positive\nnegative\nmixed", when: (n) => n.data.outputType === "choice" },
       ],
-      help: "Incoming values are joined and sent to Claude with these instructions. Wired Memory blocks are added as background rules.",
+      help: (node) => ({
+        fields: "The answer always has exactly these fields. Types: text, number, yes/no, list, or options like A | B | C. " +
+          "Next blocks get the data: in a Function use input.level, a PDF form fills fields with the same names.",
+        choice: "The answer is always exactly one of these choices.",
+      })[node.data.outputType] ||
+        "Incoming values are joined and sent to Claude with these instructions. Wired Memory blocks are added as background rules.",
       run: async (node, inputs, memory = []) => {
         const input = inputs.map(toText).join("\n\n");
-        const body = await api("/api/agent", { instructions: node.data.instructions, effort: node.data.effort, input, memory });
-        return body.output;
+        const schema = agentSchema(node);
+        const body = await api("/api/agent", { instructions: node.data.instructions, effort: node.data.effort, input, memory, schema });
+        return node.data.outputType === "choice" ? body.output.choice : body.output;
       },
     },
     memory: {
@@ -122,8 +139,8 @@
       help: (node) => {
         if (!isPdfOut(node)) return "";
         if (templateFields(node).length) {
-          return "Fills the template's fields by name and keeps its design exactly. Send a JSON object with the field names " +
-            "(e.g. an AI Agent told to \"reply with JSON using these keys\"), or wire in blocks named after the fields.";
+          return "Fills the template's fields by name and keeps its design exactly. Easiest: wire in an AI Agent, set its " +
+            "Answer format to Fields and click \"Use the fields of the connected PDF template\". Blocks named after a field also fill it.";
         }
         if (node.data.template) {
           return "Your template pages are kept as the background and the text goes inside the margins: template page 1 first, " +
@@ -171,6 +188,83 @@
   const sourceOf = (node) => node.data.source || "text";
   const isPdfOut = (node) => node.type === "output" && node.data.saveAs === "pdf";
   const templateFields = (node) => node.data.template?.fields || [];
+
+  // ---------- Agent answer formats ----------
+  // "name: type - description" lines -> list of fields. Types: text, number, yes/no, list, A | B | C.
+  function parseFieldSpec(text) {
+    const fields = [];
+    for (const raw of String(text || "").split("\n")) {
+      const line = raw.trim();
+      if (!line || line.startsWith("#")) continue;
+      const colon = line.indexOf(":");
+      const name = (colon < 0 ? line : line.slice(0, colon)).trim();
+      if (!name) continue;
+      let rest = colon < 0 ? "" : line.slice(colon + 1).trim();
+      let description = "";
+      const dash = rest.search(/\s[-–—]\s/);
+      if (dash >= 0) { description = rest.slice(dash + 3).trim(); rest = rest.slice(0, dash).trim(); }
+      const t = rest.toLowerCase();
+      let schema;
+      if (rest.includes("|")) schema = { type: "string", enum: rest.split("|").map((o) => o.trim()).filter(Boolean) };
+      else if (/^(number|num|integer|int|amount|score)$/.test(t)) schema = { type: "number" };
+      else if (/^(yes\/no|yes-no|boolean|bool|true\/false|checkbox)$/.test(t)) schema = { type: "boolean" };
+      else if (/^(list|array|list of text|tags)$/.test(t)) schema = { type: "array", items: { type: "string" } };
+      else if (!t || /^(text|string|str)$/.test(t)) schema = { type: "string" };
+      else throw new Error(`Unknown type "${rest}" for field "${name}". Use text, number, yes/no, list, or options like A | B | C.`);
+      if (description) schema.description = description;
+      fields.push({ name, schema });
+    }
+    return fields;
+  }
+
+  function agentSchema(node) {
+    const type = node.data.outputType;
+    if (type === "fields") {
+      const fields = parseFieldSpec(node.data.outputFields);
+      if (!fields.length) throw new Error("Add at least one field, e.g. \"summary: text\".");
+      const names = new Set();
+      for (const f of fields) {
+        if (names.has(f.name)) throw new Error(`The field "${f.name}" is listed twice.`);
+        names.add(f.name);
+      }
+      return {
+        type: "object",
+        properties: Object.fromEntries(fields.map((f) => [f.name, f.schema])),
+        required: fields.map((f) => f.name),
+        additionalProperties: false,
+      };
+    }
+    if (type === "choice") {
+      const choices = [...new Set(String(node.data.outputChoices || "").split("\n").map((c) => c.trim()).filter(Boolean))];
+      if (choices.length < 2) throw new Error("Add at least two choices, one per line.");
+      return {
+        type: "object",
+        properties: { choice: { type: "string", enum: choices } },
+        required: ["choice"],
+        additionalProperties: false,
+      };
+    }
+    return undefined;
+  }
+
+  // PDF Output blocks this agent is wired into, that have a template with fields.
+  function connectedTemplateFields(node) {
+    return state.edges
+      .filter((e) => e.from === node.id)
+      .map((e) => findNode(e.to))
+      .filter((n) => n && isPdfOut(n) && templateFields(n).length)
+      .flatMap((n) => templateFields(n));
+  }
+  // Show or hide an agent's "use template fields" button when its wiring changes.
+  function refreshFieldsButton(agentId) {
+    const n = findNode(agentId);
+    if (n?.type === "agent" && n.data.outputType === "fields") rerenderNode(n);
+  }
+  function fieldLine(f) {
+    if (f.type === "checkbox") return `${f.name}: yes/no`;
+    if (f.options?.length) return `${f.name}: ${f.options.join(" | ")}`;
+    return `${f.name}: text`;
+  }
 
   // JSON object from a value, also when an AI wrapped it in a ```json code block.
   function parseObject(v) {
@@ -311,6 +405,22 @@
       if (f.when && !f.when(node)) continue;
       if (f.kind === "pdf") { body.append(renderPdfField(node)); continue; }
       if (f.kind === "template") { body.append(renderTemplateField(node)); continue; }
+      if (f.kind === "templateFieldsButton") {
+        const fields = connectedTemplateFields(node);
+        if (!fields.length) continue;
+        const row = document.createElement("div");
+        row.className = "row";
+        const b = Object.assign(document.createElement("button"), { type: "button", textContent: "Use the fields of the connected PDF template" });
+        b.addEventListener("click", () => {
+          node.data.outputFields = [...new Map(fields.map((f) => [f.name, f])).values()].map(fieldLine).join("\n");
+          results.delete(node.id);
+          rerenderNode(node);
+          save();
+        });
+        row.append(b);
+        body.append(row);
+        continue;
+      }
       const label = document.createElement("label");
       label.textContent = f.label;
       let input;
@@ -346,6 +456,7 @@
       } else {
         input = document.createElement("textarea");
         input.rows = f.rows || 3;
+        if (f.placeholder) input.placeholder = f.placeholder;
         input.spellcheck = f.kind !== "code";
         if (f.kind === "code") input.className = "code";
         input.addEventListener("input", () => { node.data[f.key] = input.value; save(); });
@@ -504,6 +615,7 @@
     }
     delete node.data.templateStatus;
     if (findNode(node.id)) { results.delete(node.id); rerenderNode(node); save(); }
+    state.edges.filter((e) => e.to === node.id).forEach((e) => refreshFieldsButton(e.from));
   }
 
   function readAsBase64(file) {
@@ -633,7 +745,9 @@
     save();
   }
   function deleteEdge(id) {
+    const edge = state.edges.find((e) => e.id === id);
     state.edges = state.edges.filter((e) => e.id !== id);
+    if (edge) refreshFieldsButton(edge.from);
     selected = null;
     renderWires();
     save();
@@ -656,6 +770,7 @@
     if (state.edges.some((e) => e.from === from && e.to === to)) return;
     if (wouldCycle(from, to)) return flash("That connection would create a loop.", true);
     state.edges.push({ id: uid(), from, to });
+    refreshFieldsButton(from);
     renderWires();
     save();
   }
