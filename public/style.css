@@ -13,6 +13,7 @@
   --output: #3b82c4;
   --memory: #d9488f;
   --web: #0f9aa8;
+  --pdf: #c2410c;
   --error: #d64545;
 }
 @media (prefers-color-scheme: dark) {
@@ -65,6 +66,7 @@ button, select, textarea, input { font: inherit; color: inherit; }
   touch-action: none;
 }
 #viewport.panning { cursor: grabbing; }
+#viewport.dropping { box-shadow: inset 0 0 0 3px var(--accent); }
 #world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
 #wires { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; }
 #wires path { fill: none; stroke: var(--wire); stroke-width: 2.5; }
@@ -96,7 +98,8 @@ button, select, textarea, input { font: inherit; color: inherit; }
 .node[data-type="agent"] .kind { background: var(--agent); }
 .node[data-type="output"] .kind { background: var(--output); }
 .node[data-type="memory"] .kind { background: var(--memory); }
-.node[data-type="web"] .kind { background: var(--web); }
+.node[data-source="url"] .kind { background: var(--web); }
+.node[data-source="pdf"] .kind { background: var(--pdf); }
 .node .check { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text); text-transform: none; letter-spacing: 0; cursor: pointer; }
 #wires path.memory { stroke: var(--memory); stroke-dasharray: 7 5; }
 .node .title {
@@ -146,7 +149,12 @@ button, select, textarea, input { font: inherit; color: inherit; }
   box-shadow: 0 6px 20px rgba(0,0,0,.15);
 }
 .menu[hidden] { display: none; }
-.menu button { text-align: left; }
+.menu { min-width: 190px; gap: 1px; }
+.menu button { text-align: left; border: none !important; border-radius: 5px; padding: 6px 10px; }
+.menu button:hover, .menu button:focus { background: color-mix(in srgb, var(--accent) 14%, transparent); outline: none; }
+.menu button.danger { color: var(--error); }
+.menu .sep { height: 1px; background: var(--border); margin: 4px 2px; }
+.menu .header { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; padding: 4px 10px 2px; }
 
 .hint {
   position: absolute; left: 12px; bottom: 10px; right: 12px;
@@ -158,3 +166,8 @@ button, select, textarea, input { font: inherit; color: inherit; }
 }
 .status:empty { display: none; }
 .status.error { color: var(--error); border-color: var(--error); }
+
+.node .pdf-box { display: flex; flex-direction: column; gap: 6px; }
+.node .pdf-info { font-size: 12px; background: var(--bg); border: 1px dashed var(--border); border-radius: 6px; padding: 6px; word-break: break-word; }
+.node .pdf-box button { align-self: flex-start; background: transparent; border: 1px solid var(--border); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+.node .pdf-box button:hover { border-color: var(--accent); }

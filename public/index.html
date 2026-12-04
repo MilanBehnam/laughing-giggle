@@ -11,7 +11,6 @@
     <div class="brand">Flow Canvas</div>
     <div class="group">
       <button data-add="input">+ Input</button>
-      <button data-add="web">+ Web URL</button>
       <button data-add="function">+ Function</button>
       <button data-add="agent">+ AI Agent</button>
       <button data-add="memory">+ Memory</button>
@@ -35,19 +34,10 @@
       <svg id="wires"></svg>
       <div id="nodes"></div>
     </div>
-    <div id="menu" class="menu" hidden>
-      <button data-add="input">Input</button>
-      <button data-add="web">Web URL</button>
-      <button data-add="function">Function</button>
-      <button data-add="agent">AI Agent</button>
-      <button data-add="memory">Memory</button>
-      <button data-add="output">Output</button>
-    </div>
+    <div id="menu" class="menu" hidden></div>
     <div class="hint">
-      Drag from a node's right dot to another node's left dot to connect ·
-      click a block's name to rename it ·
-      drag empty space to pan · scroll to zoom · double-click to add ·
-      select a node or wire and press Delete to remove
+      Right-click anything for options · drag from a right dot to a left dot to connect ·
+      click a name to rename · drag empty space to pan · scroll to zoom · drop PDFs to add them
     </div>
     <div id="status" class="status"></div>
   </main>

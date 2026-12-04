@@ -15,11 +15,42 @@
   const TYPES = {
     input: {
       label: "Input",
-      hasIn: false,
+      hasIn: (node) => sourceOf(node) === "url", // a URL can be built from an incoming value
       hasOut: true,
-      defaults: () => ({ title: "Input", text: "" }),
-      fields: [{ key: "text", label: "Value", kind: "textarea", rows: 4 }],
-      run: async (node) => node.data.text,
+      defaults: () => ({ title: "Input", source: "text", text: "", url: "", method: "GET", format: "readable text" }),
+      fields: [
+        { key: "source", label: "Source", kind: "select", rerender: true,
+          options: [["text", "Text"], ["url", "Web URL"], ["pdf", "PDF document"]] },
+        { key: "text", label: "Value", kind: "textarea", rows: 4, when: (n) => sourceOf(n) === "text" },
+        { key: "url", label: "URL", kind: "text", placeholder: "https://…", when: (n) => sourceOf(n) === "url" },
+        { key: "method", label: "Method", kind: "select", options: ["GET", "POST"], when: (n) => sourceOf(n) === "url" },
+        { key: "format", label: "Result", kind: "select", options: ["readable text", "raw"], when: (n) => sourceOf(n) === "url" },
+        { key: "pdf", label: "PDF document", kind: "pdf", when: (n) => sourceOf(n) === "pdf" },
+      ],
+      help: (node) => ({
+        text: "",
+        url: "Fetches the URL when the flow runs. Put {{input}} in the URL to insert an incoming value, or leave it empty to use the incoming value as the URL. With POST, the incoming value is sent as the body. JSON comes back as data; PDF links come back as their text.",
+        pdf: "The PDF's text is read once when you choose it and passes on as text. Scanned PDFs (images only) have no text to read.",
+      })[sourceOf(node)],
+      run: async (node, inputs) => {
+        const source = sourceOf(node);
+        if (source === "pdf") {
+          if (!node.data.pdfText) throw new Error("Choose a PDF file first.");
+          return node.data.pdfText;
+        }
+        if (source !== "url") return node.data.text;
+        const incoming = inputs.length ? toText(inputs[0]) : "";
+        let url = (node.data.url || "").trim();
+        if (!url && incoming) url = incoming.trim();
+        url = url.replace(/\{\{\s*input\s*\}\}/g, encodeURIComponent(incoming));
+        if (!url) throw new Error("Enter a URL.");
+        return api("/api/fetch", {
+          url,
+          method: node.data.method,
+          body: node.data.method === "POST" ? incoming : undefined,
+          format: node.data.format === "raw" ? "raw" : "text",
+        }).then((b) => b.output);
+      },
     },
     function: {
       label: "Function",
@@ -50,45 +81,7 @@
       help: "Incoming values are joined and sent to Claude with these instructions. Wired Memory blocks are added as background rules.",
       run: async (node, inputs, memory = []) => {
         const input = inputs.map(toText).join("\n\n");
-        const res = await fetch("/api/agent", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ instructions: node.data.instructions, effort: node.data.effort, input, memory }),
-        });
-        const body = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(body.error || `Request failed (${res.status})`);
-        return body.output;
-      },
-    },
-    web: {
-      label: "Web URL",
-      hasIn: true,
-      hasOut: true,
-      defaults: () => ({ title: "Web URL", url: "https://example.com", method: "GET", format: "readable text" }),
-      fields: [
-        { key: "url", label: "URL", kind: "text", placeholder: "https://…" },
-        { key: "method", label: "Method", kind: "select", options: ["GET", "POST"] },
-        { key: "format", label: "Result", kind: "select", options: ["readable text", "raw"] },
-      ],
-      help: "Fetches the URL when the flow runs. Put {{input}} in the URL to insert an incoming value. With POST, the incoming value is sent as the body. JSON responses come back as data.",
-      run: async (node, inputs) => {
-        const incoming = inputs.length ? toText(inputs[0]) : "";
-        let url = (node.data.url || "").trim();
-        if (!url && incoming) url = incoming.trim();
-        url = url.replace(/\{\{\s*input\s*\}\}/g, encodeURIComponent(incoming));
-        if (!url) throw new Error("Enter a URL.");
-        const res = await fetch("/api/fetch", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            url,
-            method: node.data.method,
-            body: node.data.method === "POST" ? incoming : undefined,
-            format: node.data.format === "raw" ? "raw" : "text",
-          }),
-        });
-        const body = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(body.error || `Request failed (${res.status})`);
+        const body = await api("/api/agent", { instructions: node.data.instructions, effort: node.data.effort, input, memory });
         return body.output;
       },
     },
@@ -124,6 +117,20 @@
   const uid = () => Math.random().toString(36).slice(2, 10);
   const findNode = (id) => state.nodes.find((n) => n.id === id);
 
+  const sourceOf = (node) => node.data.source || "text";
+  const has = (flag, node) => (typeof flag === "function" ? flag(node) : !!flag);
+
+  async function api(path, payload) {
+    const res = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.error || `Request failed (${res.status})`);
+    return body;
+  }
+
   function toText(v) {
     if (v === undefined) return "";
     if (typeof v === "string") return v;
@@ -134,17 +141,30 @@
   let saveTimer;
   function saveNow() {
     clearTimeout(saveTimer);
-    try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...state, view })); } catch {}
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...state, view }));
+      saveWarned = false;
+    } catch {
+      if (!saveWarned) flash("This canvas is too big to keep in the browser (large PDFs?). Use Export to save it as a file.", true);
+      saveWarned = true;
+    }
   }
+  let saveWarned = false;
   function save() {
     clearTimeout(saveTimer);
     saveTimer = setTimeout(saveNow, 200);
   }
   // Don't lose the last few edits if the tab is closed or reloaded right away.
   window.addEventListener("pagehide", saveNow);
+  // Older canvases had a separate "Web URL" block; it's now an Input with source "url".
+  function migrate(n) {
+    if (n.type === "web") return { ...n, type: "input", data: { ...n.data, source: "url" } };
+    if (n.type === "input" && !n.data?.source) return { ...n, data: { ...n.data, source: "text" } };
+    return n;
+  }
   function load(data) {
     state = {
-      nodes: (data.nodes || []).filter((n) => TYPES[n.type]),
+      nodes: (data.nodes || []).map(migrate).filter((n) => TYPES[n.type]),
       edges: data.edges || [],
     };
     state.edges = state.edges.filter((e) => findNode(e.from) && findNode(e.to));
@@ -193,7 +213,10 @@
     head.className = "head";
     const kind = document.createElement("span");
     kind.className = "kind";
-    kind.textContent = type.label;
+    kind.textContent = node.type === "input"
+      ? { text: "Input", url: "Web URL", pdf: "PDF" }[sourceOf(node)]
+      : type.label;
+    if (node.type === "input") el.dataset.source = sourceOf(node);
     const title = document.createElement("input");
     title.className = "title";
     title.value = node.data.title ?? type.label;
@@ -218,6 +241,8 @@
     const body = document.createElement("div");
     body.className = "body";
     for (const f of type.fields) {
+      if (f.when && !f.when(node)) continue;
+      if (f.kind === "pdf") { body.append(renderPdfField(node)); continue; }
       const label = document.createElement("label");
       label.textContent = f.label;
       let input;
@@ -241,8 +266,15 @@
         input.addEventListener("input", () => { node.data[f.key] = input.value; save(); });
       } else if (f.kind === "select") {
         input = document.createElement("select");
-        for (const o of f.options) input.add(new Option(o, o));
-        input.addEventListener("change", () => { node.data[f.key] = input.value; save(); });
+        for (const o of f.options) {
+          const [value, text] = Array.isArray(o) ? o : [o, o];
+          input.add(new Option(text, value));
+        }
+        input.addEventListener("change", () => {
+          node.data[f.key] = input.value;
+          save();
+          if (f.rerender) changedShape(node);
+        });
       } else {
         input = document.createElement("textarea");
         input.rows = f.rows || 3;
@@ -260,28 +292,31 @@
         new ResizeObserver(renderWires).observe(input);
       }
       input.value = node.data[f.key] ?? "";
+      if (f.kind === "select" && input.selectedIndex < 0) input.selectedIndex = 0;
       body.append(label, input);
     }
-    if (type.help) {
+    const helpText = typeof type.help === "function" ? type.help(node) : type.help;
+    if (helpText) {
       const help = document.createElement("div");
       help.className = "help";
-      help.textContent = type.help;
+      help.textContent = helpText;
       body.append(help);
     }
-    if (node.type !== "input" && node.type !== "memory") {
+    const noResult = node.type === "memory" || (node.type === "input" && sourceOf(node) === "text");
+    if (!noResult) {
       const res = document.createElement("div");
       res.className = "result";
       body.append(res);
     }
     el.append(body);
 
-    if (type.hasIn) {
+    if (has(type.hasIn, node)) {
       const p = document.createElement("div");
       p.className = "port in";
       p.title = "Input";
       el.append(p);
     }
-    if (type.hasOut) {
+    if (has(type.hasOut, node)) {
       const p = document.createElement("div");
       p.className = "port out";
       p.title = "Output: drag to connect";
@@ -298,6 +333,79 @@
 
     nodesEl.append(el);
     updateNodeResult(node.id);
+  }
+
+  // Re-draw one block in place (e.g. after its source changes which fields it shows).
+  function rerenderNode(node) {
+    nodesEl.querySelector(`.node[data-id="${node.id}"]`)?.remove();
+    renderNode(node);
+    if (selected?.kind === "node" && selected.id === node.id) select("node", node.id);
+    renderWires();
+  }
+  // A block's ports may have changed: drop wires that no longer have a port to attach to.
+  function changedShape(node) {
+    const type = TYPES[node.type];
+    const before = state.edges.length;
+    state.edges = state.edges.filter((e) =>
+      (e.to !== node.id || has(type.hasIn, node)) && (e.from !== node.id || has(type.hasOut, node)));
+    if (state.edges.length < before) flash("Removed wires that this block no longer accepts.");
+    results.delete(node.id);
+    rerenderNode(node);
+    save();
+  }
+
+  function renderPdfField(node) {
+    const box = document.createElement("div");
+    box.className = "pdf-box";
+    const file = document.createElement("input");
+    file.type = "file";
+    file.accept = "application/pdf,.pdf";
+    file.hidden = true;
+    file.addEventListener("change", () => { if (file.files[0]) loadPdf(node, file.files[0]); file.value = ""; });
+    const pick = document.createElement("button");
+    pick.type = "button";
+    pick.addEventListener("click", () => file.click());
+    const info = document.createElement("div");
+    info.className = "pdf-info";
+    if (node.data.pdfStatus) {
+      info.textContent = node.data.pdfStatus;
+      pick.textContent = "Choose PDF…";
+    } else if (node.data.pdfName) {
+      const chars = (node.data.pdfText || "").length.toLocaleString();
+      info.textContent = `📄 ${node.data.pdfName} · ${node.data.pdfPages} page${node.data.pdfPages === 1 ? "" : "s"} · ${chars} characters`;
+      pick.textContent = "Replace…";
+    } else {
+      info.textContent = "No file yet. Choose one, or drop a PDF onto the canvas.";
+      pick.textContent = "Choose PDF…";
+    }
+    box.append(info, pick, file);
+    return box;
+  }
+
+  function readAsBase64(file) {
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result).split(",")[1] || "");
+      r.onerror = () => reject(new Error("Couldn't read that file."));
+      r.readAsDataURL(file);
+    });
+  }
+
+  async function loadPdf(node, file) {
+    if (file.size > 25 * 1024 * 1024) return flash("That PDF is larger than 25 MB.", true);
+    node.data.pdfStatus = `Reading ${file.name}…`;
+    rerenderNode(node);
+    try {
+      const { text, pages } = await api("/api/pdf", { name: file.name, data: await readAsBase64(file) });
+      Object.assign(node.data, { pdfName: file.name, pdfText: text, pdfPages: pages });
+      delete node.data.pdfStatus;
+      results.delete(node.id);
+      flash(`Read ${file.name}: ${pages} page${pages === 1 ? "" : "s"}.`);
+    } catch (err) {
+      delete node.data.pdfStatus;
+      flash(err.message, true);
+    }
+    if (findNode(node.id)) { rerenderNode(node); save(); }
   }
 
   function updateNodeResult(id) {
@@ -341,6 +449,7 @@
       const hit = document.createElementNS(SVG_NS, "path");
       hit.setAttribute("d", d);
       hit.classList.add("hit");
+      hit.dataset.edge = edge.id;
       hit.addEventListener("pointerdown", (e) => { e.stopPropagation(); select("edge", edge.id); });
       wiresSvg.append(vis, hit);
     }
@@ -354,9 +463,9 @@
   }
 
   // ---------- Mutations ----------
-  function addNode(type, pos) {
-    const node = { id: uid(), type, x: Math.round(pos.x), y: Math.round(pos.y), data: TYPES[type].defaults() };
-    node.data.title = uniqueName(TYPES[type].label);
+  function addNode(type, pos, overrides = {}) {
+    const node = { id: uid(), type, x: Math.round(pos.x), y: Math.round(pos.y), data: { ...TYPES[type].defaults(), ...overrides } };
+    node.data.title = uniqueName(overrides.title || TYPES[type].label);
     state.nodes.push(node);
     renderNode(node);
     renderWires();
@@ -497,22 +606,167 @@
     save();
   }, { passive: false });
 
-  // Double-click empty space to open the add menu.
-  let menuPos = null;
-  viewport.addEventListener("dblclick", (e) => {
-    if (e.target.closest(".node")) return;
-    const r = viewport.getBoundingClientRect();
-    menuPos = screenToWorld(e.clientX, e.clientY);
-    menu.style.left = e.clientX - r.left + "px";
-    menu.style.top = e.clientY - r.top + "px";
+  // ---------- Right-click menus ----------
+  // items: { label, action, danger? } | "-" (separator) | { header }
+  function showMenu(clientX, clientY, items) {
+    menu.innerHTML = "";
+    for (const item of items) {
+      if (item === "-") {
+        menu.append(Object.assign(document.createElement("div"), { className: "sep" }));
+      } else if (item.header) {
+        menu.append(Object.assign(document.createElement("div"), { className: "header", textContent: item.header }));
+      } else {
+        const b = document.createElement("button");
+        b.textContent = item.label;
+        if (item.danger) b.classList.add("danger");
+        b.addEventListener("click", () => { hideMenu(); item.action(); });
+        menu.append(b);
+      }
+    }
     menu.hidden = false;
-  });
+    // Keep the menu inside the canvas.
+    const r = viewport.getBoundingClientRect();
+    const x = Math.min(clientX - r.left, r.width - menu.offsetWidth - 6);
+    const y = Math.min(clientY - r.top, r.height - menu.offsetHeight - 6);
+    menu.style.left = Math.max(6, x) + "px";
+    menu.style.top = Math.max(6, y) + "px";
+    menu.querySelector("button")?.focus();
+  }
   function hideMenu() { menu.hidden = true; }
   menu.addEventListener("pointerdown", (e) => e.stopPropagation());
-  menu.addEventListener("click", (e) => {
-    const type = e.target.dataset.add;
-    if (type && menuPos) addNode(type, menuPos);
-    hideMenu();
+  menu.addEventListener("contextmenu", (e) => e.preventDefault());
+  window.addEventListener("blur", hideMenu);
+
+  function canvasMenu(clientX, clientY) {
+    const at = screenToWorld(clientX, clientY);
+    const add = (type, overrides) => () => addNode(type, at, overrides);
+    return [
+      { header: "Add block here" },
+      { label: "Input: text", action: add("input", { source: "text" }) },
+      { label: "Input: web URL", action: add("input", { source: "url", title: "Web page" }) },
+      { label: "Input: PDF document", action: add("input", { source: "pdf", title: "PDF" }) },
+      { label: "Function", action: add("function") },
+      { label: "AI Agent", action: add("agent") },
+      { label: "Memory", action: add("memory") },
+      { label: "Output", action: add("output") },
+      "-",
+      { label: "▶ Run flow", action: () => runFlow() },
+      { label: "Fit view", action: fitView },
+    ];
+  }
+
+  function nodeMenu(node) {
+    const el = () => nodesEl.querySelector(`.node[data-id="${node.id}"]`);
+    const items = [
+      { label: "Rename", action: () => { const t = el()?.querySelector(".title"); t?.focus(); t?.select(); } },
+      { label: "Duplicate", action: () => duplicateNode(node) },
+    ];
+    if (node.type !== "memory") {
+      items.push({ label: "▶ Run up to here", action: () => runFlow(node.id) });
+    }
+    if (node.type === "input") {
+      items.push("-", { header: "Source" });
+      for (const [value, label] of [["text", "Text"], ["url", "Web URL"], ["pdf", "PDF document"]]) {
+        items.push({
+          label: (sourceOf(node) === value ? "● " : "○ ") + label,
+          action: () => { if (sourceOf(node) !== value) { node.data.source = value; changedShape(node); } },
+        });
+      }
+      if (sourceOf(node) === "pdf") {
+        items.push({ label: "Choose PDF…", action: () => el()?.querySelector(".pdf-box input[type=file]")?.click() });
+      }
+    }
+    if (results.get(node.id)?.value !== undefined) {
+      items.push("-", { label: "Copy result", action: () => copyText(toText(results.get(node.id).value)) });
+    }
+    const wired = state.edges.some((e) => e.from === node.id || e.to === node.id);
+    items.push("-");
+    if (wired) items.push({ label: "Disconnect all wires", action: () => disconnectNode(node.id) });
+    items.push({ label: "Delete", danger: true, action: () => deleteNode(node.id) });
+    return items;
+  }
+
+  function edgeMenu(edge) {
+    const from = findNode(edge.from)?.data.title || "?";
+    const to = findNode(edge.to)?.data.title || "?";
+    return [
+      { header: `${from} → ${to}` },
+      { label: "Delete wire", danger: true, action: () => deleteEdge(edge.id) },
+    ];
+  }
+
+  viewport.addEventListener("contextmenu", (e) => {
+    // Inside text boxes, keep the browser's own menu (copy, paste, spelling).
+    if (e.target.closest("textarea, input, select")) return;
+    e.preventDefault();
+    const edgeId = e.target.dataset?.edge;
+    const nodeEl = e.target.closest(".node");
+    if (edgeId) {
+      const edge = state.edges.find((x) => x.id === edgeId);
+      select("edge", edgeId);
+      showMenu(e.clientX, e.clientY, edgeMenu(edge));
+    } else if (nodeEl) {
+      const node = findNode(nodeEl.dataset.id);
+      select("node", node.id);
+      showMenu(e.clientX, e.clientY, nodeMenu(node));
+    } else {
+      showMenu(e.clientX, e.clientY, canvasMenu(e.clientX, e.clientY));
+    }
+  });
+  // Double-clicking empty space opens the same "add" menu.
+  viewport.addEventListener("dblclick", (e) => {
+    if (e.target.closest(".node, .menu")) return;
+    showMenu(e.clientX, e.clientY, canvasMenu(e.clientX, e.clientY));
+  });
+
+  function duplicateNode(node) {
+    const data = JSON.parse(JSON.stringify(node.data));
+    delete data.pdfStatus;
+    const copy = { id: uid(), type: node.type, x: node.x + 30, y: node.y + 30, data };
+    // "AI Agent 2" duplicates to "AI Agent 3", not "AI Agent 2 2".
+    copy.data.title = uniqueName((node.data.title || TYPES[node.type].label).replace(/ \d+$/, ""));
+    state.nodes.push(copy);
+    renderNode(copy);
+    select("node", copy.id);
+    renderWires();
+    save();
+  }
+  function disconnectNode(id) {
+    state.edges = state.edges.filter((e) => e.from !== id && e.to !== id);
+    renderWires();
+    save();
+  }
+  async function copyText(text) {
+    try { await navigator.clipboard.writeText(text); flash("Copied."); }
+    catch { flash("Couldn't copy: your browser blocked clipboard access.", true); }
+  }
+
+  // ---------- Drop PDF files onto the canvas ----------
+  viewport.addEventListener("dragover", (e) => {
+    if (![...e.dataTransfer.items].some((i) => i.kind === "file")) return;
+    e.preventDefault();
+    viewport.classList.add("dropping");
+  });
+  viewport.addEventListener("dragleave", (e) => {
+    if (e.target === viewport) viewport.classList.remove("dropping");
+  });
+  viewport.addEventListener("drop", (e) => {
+    const files = [...e.dataTransfer.files];
+    if (!files.length) return;
+    e.preventDefault();
+    viewport.classList.remove("dropping");
+    const pdfs = files.filter((f) => f.type === "application/pdf" || /\.pdf$/i.test(f.name));
+    if (!pdfs.length) return flash("Only PDF files can be dropped here.", true);
+    // Dropped on a PDF input block: load into that block.
+    const target = findNode(e.target.closest?.(".node")?.dataset.id);
+    if (target?.type === "input" && sourceOf(target) === "pdf" && pdfs.length === 1) return loadPdf(target, pdfs[0]);
+    const at = screenToWorld(e.clientX, e.clientY);
+    pdfs.forEach((file, i) => {
+      const node = addNode("input", { x: at.x + i * 30, y: at.y + i * 30 },
+        { source: "pdf", title: file.name.replace(/\.pdf$/i, "") });
+      document.activeElement?.blur();
+      loadPdf(node, file);
+    });
   });
 
   // Toolbar add buttons put the node in the middle of the view.
@@ -530,6 +784,9 @@
     if ((e.key === "Delete" || e.key === "Backspace") && selected) {
       e.preventDefault();
       selected.kind === "node" ? deleteNode(selected.id) : deleteEdge(selected.id);
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d" && selected?.kind === "node") {
+      e.preventDefault();
+      duplicateNode(findNode(selected.id));
     } else if (e.key === "Escape") {
       hideMenu();
       select(null);
@@ -553,16 +810,33 @@
     return order;
   }
 
-  async function runFlow() {
+  // Every block `id` depends on (including itself, and global memories if an agent is involved).
+  function upstreamOf(id) {
+    const seen = new Set();
+    const stack = [id];
+    while (stack.length) {
+      const cur = stack.pop();
+      if (seen.has(cur)) continue;
+      seen.add(cur);
+      state.edges.filter((e) => e.to === cur).forEach((e) => stack.push(e.from));
+    }
+    if ([...seen].some((n) => findNode(n)?.type === "agent")) {
+      state.nodes.filter((n) => n.type === "memory" && n.data.global).forEach((n) => seen.add(n.id));
+    }
+    return seen;
+  }
+
+  // Runs the whole flow, or with `targetId` only that block and what feeds it.
+  async function runFlow(targetId) {
     if (running) return;
     if (!state.nodes.length) return flash("Add some nodes first.", true);
     running = true;
     const runBtn = document.getElementById("run");
     runBtn.disabled = true;
-    results.clear();
-    state.nodes.forEach((n) => updateNodeResult(n.id));
+    const scope = targetId ? upstreamOf(targetId) : new Set(state.nodes.map((n) => n.id));
+    scope.forEach((id) => { results.delete(id); updateNodeResult(id); });
 
-    const order = topoOrder();
+    const order = targetId ? [targetId] : topoOrder();
     const done = new Map(); // id -> Promise<value>
     let failures = 0;
 
@@ -609,7 +883,7 @@
     flash("Running…");
     await Promise.allSettled(order.map(runNode));
     // Nodes skipped because something upstream failed.
-    state.nodes.forEach((n) => {
+    state.nodes.filter((n) => scope.has(n.id)).forEach((n) => {
       if (!results.has(n.id)) {
         results.set(n.id, { error: "Skipped: an upstream node failed." });
         updateNodeResult(n.id);
@@ -621,7 +895,7 @@
     running = false;
     runBtn.disabled = false;
     renderWires();
-    flash(failures ? `Finished with ${failures} error(s).` : "Flow finished.", !!failures);
+    flash(failures ? `Finished with ${failures} error(s).` : targetId ? "Done." : "Flow finished.", !!failures);
   }
 
   let flashTimer;
@@ -633,7 +907,7 @@
   }
 
   // ---------- Toolbar actions ----------
-  document.getElementById("run").addEventListener("click", runFlow);
+  document.getElementById("run").addEventListener("click", () => runFlow());
 
   document.getElementById("fit").addEventListener("click", fitView);
   function fitView() {

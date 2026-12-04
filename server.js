@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.join(here, "public");
@@ -14,7 +15,8 @@ const CLAUDE_BIN = process.env.CLAUDE_BIN || "claude";
 const CLAUDE_MODEL = process.env.CLAUDE_MODEL || ""; // empty = the CLI's default model
 const AGENT_TIMEOUT_MS = Number(process.env.AGENT_TIMEOUT_MS) || 5 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 20 * 1000;
-const FETCH_MAX_BYTES = 2 * 1024 * 1024;
+const FETCH_MAX_BYTES = 25 * 1024 * 1024;
+const BODY_MAX_BYTES = 40 * 1024 * 1024; // a 25 MB PDF is ~34 MB once base64-encoded
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -31,7 +33,12 @@ function sendJson(res, status, body) {
 
 async function readBody(req) {
   const chunks = [];
-  for await (const chunk of req) chunks.push(chunk);
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > BODY_MAX_BYTES) throw new Error("That upload is too large (limit is about 25 MB).");
+    chunks.push(chunk);
+  }
   return JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
 }
 
@@ -145,16 +152,41 @@ async function fetchUrl({ url, method, body, format }) {
     if (size > FETCH_MAX_BYTES) { truncated = true; await reader.cancel(); break; }
     chunks.push(value);
   }
-  let text = Buffer.concat(chunks).toString("utf8");
+  const raw = Buffer.concat(chunks);
+  let text = raw.toString("utf8");
   if (!res.ok) throw new Error(`${target.host} answered ${res.status} ${res.statusText}: ${text.slice(0, 200)}`);
 
   const type = res.headers.get("content-type") || "";
+  if ((/pdf/i.test(type) || raw.subarray(0, 5).toString() === "%PDF-") && format !== "raw") {
+    if (truncated) throw new Error("That PDF is larger than 25 MB.");
+    const pdf = await pdfToText(raw);
+    if (pdf.empty) throw new Error("That PDF has no selectable text (it may be scanned images).");
+    return { output: pdf.text, contentType: type };
+  }
   if (/json/i.test(type) && !truncated) {
     try { return { output: JSON.parse(text), contentType: type }; } catch {}
   }
   if (format !== "raw" && /html/i.test(type)) text = htmlToText(text);
-  if (truncated) text += "\n\n[cut off: the response was larger than 2 MB]";
+  if (truncated) text += "\n\n[cut off: the response was larger than 25 MB]";
   return { output: text, contentType: type };
+}
+
+// Pull the text out of a PDF, page by page.
+async function pdfToText(bytes) {
+  let doc;
+  try {
+    doc = await getDocument({ data: new Uint8Array(bytes), isEvalSupported: false, useSystemFonts: true }).promise;
+  } catch (err) {
+    throw new Error(/password/i.test(err?.message) ? "This PDF is password-protected." : "This file couldn't be read as a PDF.");
+  }
+  const pages = [];
+  for (let i = 1; i <= doc.numPages; i++) {
+    const content = await (await doc.getPage(i)).getTextContent();
+    pages.push(content.items.map((it) => (it.str ?? "") + (it.hasEOL ? "\n" : "")).join("").trim());
+  }
+  await doc.destroy();
+  const text = pages.map((t, i) => (doc.numPages > 1 ? `--- Page ${i + 1} ---\n${t}` : t)).join("\n\n").trim();
+  return { text, pages: pages.length, empty: !pages.some((t) => t) };
 }
 
 function guessType(body) {
@@ -180,6 +212,14 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "POST" && req.url === "/api/agent") {
       const body = await readBody(req);
       return sendJson(res, 200, await runAgent(body));
+    }
+    if (req.method === "POST" && req.url === "/api/pdf") {
+      const { data } = await readBody(req);
+      const bytes = Buffer.from(String(data || ""), "base64");
+      if (bytes.subarray(0, 5).toString() !== "%PDF-") throw new Error("That file isn't a PDF.");
+      const pdf = await pdfToText(bytes);
+      if (pdf.empty) throw new Error("This PDF has no selectable text (it may be scanned images), so there's nothing to read.");
+      return sendJson(res, 200, { text: pdf.text, pages: pdf.pages });
     }
     if (req.method === "POST" && req.url === "/api/fetch") {
       const body = await readBody(req);
