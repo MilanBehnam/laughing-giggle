@@ -47,18 +47,30 @@
         { key: "instructions", label: "Instructions", kind: "textarea", rows: 4 },
         { key: "effort", label: "Effort", kind: "select", options: ["low", "medium", "high"] },
       ],
-      help: "Incoming values are joined and sent to Claude with these instructions.",
-      run: async (node, inputs) => {
+      help: "Incoming values are joined and sent to Claude with these instructions. Wired Memory blocks are added as background rules.",
+      run: async (node, inputs, memory = []) => {
         const input = inputs.map(toText).join("\n\n");
         const res = await fetch("/api/agent", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ instructions: node.data.instructions, effort: node.data.effort, input }),
+          body: JSON.stringify({ instructions: node.data.instructions, effort: node.data.effort, input, memory }),
         });
         const body = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(body.error || `Request failed (${res.status})`);
         return body.output;
       },
+    },
+    memory: {
+      label: "Memory",
+      hasIn: false,
+      hasOut: true,
+      defaults: () => ({ title: "Memory", text: "Always answer in a friendly, concise tone.", global: false }),
+      fields: [
+        { key: "text", label: "Basic instructions for AI agents", kind: "textarea", rows: 4 },
+        { key: "global", label: "Apply to every AI agent (no wire needed)", kind: "checkbox" },
+      ],
+      help: "Wire this into AI Agent blocks. They follow it as background rules, not as input to process.",
+      run: async (node) => node.data.text,
     },
     output: {
       label: "Output",
@@ -164,6 +176,17 @@
       const label = document.createElement("label");
       label.textContent = f.label;
       let input;
+      if (f.kind === "checkbox") {
+        const row = document.createElement("label");
+        row.className = "check";
+        const box = document.createElement("input");
+        box.type = "checkbox";
+        box.checked = !!node.data[f.key];
+        box.addEventListener("change", () => { node.data[f.key] = box.checked; save(); renderWires(); });
+        row.append(box, document.createTextNode(" " + f.label));
+        body.append(row);
+        continue;
+      }
       if (f.kind === "select") {
         input = document.createElement("select");
         for (const o of f.options) input.add(new Option(o, o));
@@ -193,7 +216,7 @@
       help.textContent = type.help;
       body.append(help);
     }
-    if (node.type !== "input") {
+    if (node.type !== "input" && node.type !== "memory") {
       const res = document.createElement("div");
       res.className = "result";
       body.append(res);
@@ -262,6 +285,7 @@
       vis.setAttribute("d", d);
       if (selected?.kind === "edge" && selected.id === edge.id) vis.classList.add("selected");
       if (results.get(edge.to)?.running) vis.classList.add("active");
+      if (findNode(edge.from)?.type === "memory") vis.classList.add("memory");
       const hit = document.createElementNS(SVG_NS, "path");
       hit.setAttribute("d", d);
       hit.classList.add("hit");
@@ -485,13 +509,23 @@
       if (done.has(id)) return done.get(id);
       const p = (async () => {
         const node = findNode(id);
-        const incoming = state.edges.filter((e) => e.to === id);
+        let incoming = state.edges.filter((e) => e.to === id);
+        // For AI agents, Memory blocks are background rules, not input.
+        let memory = [];
+        if (node.type === "agent") {
+          const isMem = (e) => findNode(e.from)?.type === "memory";
+          const wired = incoming.filter(isMem).map((e) => e.from);
+          incoming = incoming.filter((e) => !isMem(e));
+          const global = state.nodes.filter((n) => n.type === "memory" && n.data.global).map((n) => n.id);
+          memory = await Promise.all([...new Set([...global, ...wired])].map(runNode));
+          memory = memory.map(toText).filter((t) => t.trim());
+        }
         const inputs = await Promise.all(incoming.map((e) => runNode(e.from)));
         results.set(id, { running: true });
         updateNodeResult(id);
         renderWires();
         try {
-          const value = await TYPES[node.type].run(node, inputs);
+          const value = await TYPES[node.type].run(node, inputs, memory);
           results.set(id, { value });
           return value;
         } catch (err) {
@@ -598,6 +632,8 @@
         { id: "fn2", type: "function", x: 960, y: 20, data: { title: "Build report",
           code: "const [sentiment, reply] = inputs;\nreturn `Sentiment: ${sentiment.trim()}\\n\\nSuggested reply:\\n${reply.trim()}`;" } },
         { id: "out1", type: "output", x: 1280, y: 40, data: { title: "Report" } },
+        { id: "mem1", type: "memory", x: 320, y: -300, data: { title: "Store memory",
+          text: "We are \"Nova Audio\", an online headphone store. Sign replies as \"The Nova Audio team\".", global: false } },
       ],
       edges: [
         { id: "e1", from: "in1", to: "fn1" },
@@ -606,6 +642,7 @@
         { id: "e4", from: "ag1", to: "fn2" },
         { id: "e5", from: "ag2", to: "fn2" },
         { id: "e6", from: "fn2", to: "out1" },
+        { id: "e7", from: "mem1", to: "ag2" },
       ],
     };
   }

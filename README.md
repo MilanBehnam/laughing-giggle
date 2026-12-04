@@ -7,6 +7,7 @@ A canvas where you place blocks and wire them together. Data flows from left to 
 | **Input** | A text value that starts the flow. |
 | **Function** | Your own JavaScript. Use `input` (the first incoming value) or `inputs` (all incoming values, in wire order) and `return` a result. `await` works too. |
 | **AI Agent** | Sends whatever comes in to Claude with your instructions, and passes Claude's reply on. |
+| **Memory** | Basic instructions for AI agents, like a tone or facts about your business. Wire it into AI Agent blocks and they follow it as background rules, not as input. Tick *Apply to every AI agent* to cover all agents without wires. |
 | **Output** | Shows the final result. |
 
 Any block's output can go to any number of other blocks, and a block can take several inputs. When you press **▶ Run flow**, each block starts as soon as the blocks feeding it have finished, so separate branches run at the same time.

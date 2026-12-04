@@ -33,8 +33,15 @@ async function readBody(req) {
   return JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
 }
 
-function runAgent({ instructions, input, effort }) {
+function runAgent({ instructions, input, effort, memory }) {
+  const notes = (Array.isArray(memory) ? memory : [])
+    .map((m) => String(m).trim())
+    .filter(Boolean);
   const system =
+    (notes.length
+      ? "Background instructions (memory). Always follow these:\n" + notes.map((m) => `- ${m}`).join("\n") + "\n\n"
+      : "") +
+    "Your task:\n" +
     (instructions?.trim() || "You are a helpful assistant.") +
     "\n\nYou are one step in a data pipeline. Reply with only the output for the next step, no preamble.";
 
