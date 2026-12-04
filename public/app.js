@@ -101,9 +101,60 @@
       label: "Output",
       hasIn: true,
       hasOut: false,
-      defaults: () => ({ title: "Output" }),
-      fields: [],
-      run: async (node, inputs) => (inputs.length <= 1 ? inputs[0] : inputs),
+      defaults: () => ({
+        title: "Output", saveAs: "show", fileName: "",
+        margins: "25 20 25 20", firstTop: "", fontSize: "11", font: "sans", flatten: true,
+      }),
+      fields: [
+        { key: "saveAs", label: "Result", kind: "select", rerender: true,
+          options: [["show", "Show on canvas"], ["pdf", "Save as PDF"]] },
+        { key: "template", label: "Template PDF", kind: "template", when: (n) => isPdfOut(n) },
+        { key: "fileName", label: "File name", kind: "text", placeholder: "Uses the block name", when: (n) => isPdfOut(n) },
+        { key: "margins", label: "Text area margins, mm (top right bottom left)", kind: "text",
+          placeholder: "25 20 25 20", when: (n) => isPdfOut(n) && !templateFields(n).length },
+        { key: "firstTop", label: "Page 1 top margin, mm (empty = same)", kind: "text",
+          placeholder: "e.g. 45 to clear a letterhead", when: (n) => isPdfOut(n) && !templateFields(n).length },
+        { key: "fontSize", label: "Font size", kind: "select", options: ["9", "10", "11", "12", "13", "14", "16"], when: (n) => isPdfOut(n) },
+        { key: "font", label: "Font", kind: "select", options: [["sans", "Sans"], ["serif", "Serif"]], when: (n) => isPdfOut(n) },
+        { key: "flatten", label: "Lock filled fields (can't be edited afterwards)", kind: "checkbox", default: true,
+          when: (n) => isPdfOut(n) && templateFields(n).length > 0 },
+      ],
+      help: (node) => {
+        if (!isPdfOut(node)) return "";
+        if (templateFields(node).length) {
+          return "Fills the template's fields by name and keeps its design exactly. Send a JSON object with the field names " +
+            "(e.g. an AI Agent told to \"reply with JSON using these keys\"), or wire in blocks named after the fields.";
+        }
+        if (node.data.template) {
+          return "Your template pages are kept as the background and the text goes inside the margins: template page 1 first, " +
+            "its last page for any extra pages. # headings and - bullets are formatted.";
+        }
+        return "Makes a plain A4 PDF. Add a template PDF to keep your own design (letterhead, CV layout, or a form with fillable fields).";
+      },
+      run: async (node, inputs, memory, byName) => {
+        const value = inputs.length <= 1 ? inputs[0] : inputs;
+        if (!isPdfOut(node)) return value;
+        const fields = templateFields(node);
+        let content;
+        if (fields.length) {
+          // Form template: merge JSON objects from the inputs, plus blocks named after fields.
+          const names = new Set(fields.map((f) => f.name));
+          content = {};
+          inputs.forEach((v) => { const obj = parseObject(v); if (obj) Object.assign(content, obj); });
+          for (const [name, v] of Object.entries(byName || {})) if (names.has(name)) content[name] = toText(v);
+          if (!Object.keys(content).length) content = inputs.map(toText).join("\n\n"); // server explains what's needed
+        } else {
+          content = inputs.map(toText).join("\n\n");
+        }
+        const d = node.data;
+        const result = await api("/api/render-pdf", {
+          templateId: d.template?.id,
+          content,
+          fileName: d.fileName?.trim() || d.title || "output",
+          options: { margins: d.margins, firstTop: d.firstTop, fontSize: d.fontSize, font: d.font, flatten: d.flatten !== false },
+        });
+        return { __pdf: true, ...result };
+      },
     },
   };
 
@@ -118,6 +169,19 @@
   const findNode = (id) => state.nodes.find((n) => n.id === id);
 
   const sourceOf = (node) => node.data.source || "text";
+  const isPdfOut = (node) => node.type === "output" && node.data.saveAs === "pdf";
+  const templateFields = (node) => node.data.template?.fields || [];
+
+  // JSON object from a value, also when an AI wrapped it in a ```json code block.
+  function parseObject(v) {
+    if (v && typeof v === "object" && !Array.isArray(v)) return v;
+    if (typeof v !== "string") return null;
+    const m = v.trim().match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+    try {
+      const o = JSON.parse(m ? m[1] : v);
+      return o && typeof o === "object" && !Array.isArray(o) ? o : null;
+    } catch { return null; }
+  }
   const has = (flag, node) => (typeof flag === "function" ? flag(node) : !!flag);
 
   async function api(path, payload) {
@@ -160,6 +224,8 @@
   function migrate(n) {
     if (n.type === "web") return { ...n, type: "input", data: { ...n.data, source: "url" } };
     if (n.type === "input" && !n.data?.source) return { ...n, data: { ...n.data, source: "text" } };
+    // Settings added in newer versions get their default values.
+    if (TYPES[n.type]) return { ...n, data: { ...TYPES[n.type].defaults(), ...n.data } };
     return n;
   }
   function load(data) {
@@ -215,8 +281,9 @@
     kind.className = "kind";
     kind.textContent = node.type === "input"
       ? { text: "Input", url: "Web URL", pdf: "PDF" }[sourceOf(node)]
-      : type.label;
+      : isPdfOut(node) ? "PDF Output" : type.label;
     if (node.type === "input") el.dataset.source = sourceOf(node);
+    if (isPdfOut(node)) el.classList.add("pdf-out");
     const title = document.createElement("input");
     title.className = "title";
     title.value = node.data.title ?? type.label;
@@ -243,6 +310,7 @@
     for (const f of type.fields) {
       if (f.when && !f.when(node)) continue;
       if (f.kind === "pdf") { body.append(renderPdfField(node)); continue; }
+      if (f.kind === "template") { body.append(renderTemplateField(node)); continue; }
       const label = document.createElement("label");
       label.textContent = f.label;
       let input;
@@ -251,7 +319,7 @@
         row.className = "check";
         const box = document.createElement("input");
         box.type = "checkbox";
-        box.checked = !!node.data[f.key];
+        box.checked = node.data[f.key] ?? !!f.default;
         box.addEventListener("change", () => { node.data[f.key] = box.checked; save(); renderWires(); });
         row.append(box, document.createTextNode(" " + f.label));
         body.append(row);
@@ -382,6 +450,62 @@
     return box;
   }
 
+  function renderTemplateField(node) {
+    const box = document.createElement("div");
+    box.className = "pdf-box";
+    const label = Object.assign(document.createElement("label"), { textContent: "Template PDF (optional)" });
+    const file = document.createElement("input");
+    file.type = "file";
+    file.accept = "application/pdf,.pdf";
+    file.hidden = true;
+    file.addEventListener("change", () => { if (file.files[0]) loadTemplate(node, file.files[0]); file.value = ""; });
+    const info = document.createElement("div");
+    info.className = "pdf-info";
+    const buttons = document.createElement("div");
+    buttons.className = "row";
+    const button = (text, action) => {
+      const b = Object.assign(document.createElement("button"), { type: "button", textContent: text });
+      b.addEventListener("click", action);
+      buttons.append(b);
+    };
+    const t = node.data.template;
+    if (node.data.templateStatus) {
+      info.textContent = node.data.templateStatus;
+    } else if (t) {
+      const fields = t.fields || [];
+      info.textContent = `📄 ${t.name} · ${t.pages} page${t.pages === 1 ? "" : "s"} · ` + (fields.length
+        ? `${fields.length} fillable field${fields.length === 1 ? "" : "s"}: ${fields.map((f) => f.name).join(", ")}`
+        : "no fillable fields, so it's used as the page background");
+      button("Replace…", () => file.click());
+      const view = Object.assign(document.createElement("a"), {
+        href: `/files/templates/${t.id}.pdf`, target: "_blank", rel: "noopener", textContent: "View",
+      });
+      view.className = "button";
+      buttons.append(view);
+      button("Remove", () => { delete node.data.template; changedShape(node); });
+    } else {
+      info.textContent = "None: a plain page is used. Choose a PDF, or drop one on this block.";
+    }
+    if (!t) button("Choose template…", () => file.click());
+    box.append(label, info, buttons, file);
+    return box;
+  }
+
+  async function loadTemplate(node, file) {
+    if (file.size > 25 * 1024 * 1024) return flash("That PDF is larger than 25 MB.", true);
+    node.data.templateStatus = `Reading ${file.name}…`;
+    rerenderNode(node);
+    try {
+      node.data.template = await api("/api/template", { name: file.name, data: await readAsBase64(file) });
+      const n = node.data.template.fields.length;
+      flash(n ? `Template has ${n} fillable field${n === 1 ? "" : "s"}.` : "Template saved; its pages will be the background.");
+    } catch (err) {
+      flash(err.message, true);
+    }
+    delete node.data.templateStatus;
+    if (findNode(node.id)) { results.delete(node.id); rerenderNode(node); save(); }
+  }
+
   function readAsBase64(file) {
     return new Promise((resolve, reject) => {
       const r = new FileReader();
@@ -423,6 +547,22 @@
     } else if (r.error) {
       res.textContent = r.error;
       res.classList.add("error");
+    } else if (r.value?.__pdf) {
+      res.textContent = "";
+      res.classList.add("filled");
+      const v = r.value;
+      const head = document.createElement("div");
+      head.textContent = `📄 ${v.fileName} · ${v.pages} page${v.pages === 1 ? "" : "s"}` +
+        (v.mode === "form" ? ` · ${v.filled} field${v.filled === 1 ? "" : "s"} filled` : "");
+      const links = document.createElement("div");
+      links.className = "row";
+      links.append(
+        Object.assign(document.createElement("a"), { href: v.url, target: "_blank", rel: "noopener", textContent: "Open PDF", className: "button" }),
+        Object.assign(document.createElement("a"), { href: v.url + "?download", download: v.fileName, textContent: "Download", className: "button" }),
+      );
+      const where = Object.assign(document.createElement("div"), { className: "help", textContent: `Saved on this computer: ${v.savedTo}` });
+      res.append(head, links, where);
+      for (const w of v.warnings || []) res.append(Object.assign(document.createElement("div"), { className: "warn", textContent: "⚠ " + w }));
     } else {
       res.textContent = toText(r.value) || "(empty)";
       res.classList.add("filled");
@@ -649,6 +789,7 @@
       { label: "AI Agent", action: add("agent") },
       { label: "Memory", action: add("memory") },
       { label: "Output", action: add("output") },
+      { label: "Output: PDF file", action: add("output", { saveAs: "pdf", title: "PDF" }) },
       "-",
       { label: "▶ Run flow", action: () => runFlow() },
       { label: "Fit view", action: fitView },
@@ -676,8 +817,20 @@
         items.push({ label: "Choose PDF…", action: () => el()?.querySelector(".pdf-box input[type=file]")?.click() });
       }
     }
-    if (results.get(node.id)?.value !== undefined) {
-      items.push("-", { label: "Copy result", action: () => copyText(toText(results.get(node.id).value)) });
+    if (node.type === "output") {
+      items.push("-", isPdfOut(node)
+        ? { label: "Show on canvas instead of PDF", action: () => { node.data.saveAs = "show"; changedShape(node); } }
+        : { label: "Save as PDF", action: () => { node.data.saveAs = "pdf"; changedShape(node); } });
+      if (isPdfOut(node)) {
+        items.push({ label: node.data.template ? "Replace template…" : "Choose template…",
+          action: () => el()?.querySelector(".pdf-box input[type=file]")?.click() });
+      }
+    }
+    const last = results.get(node.id)?.value;
+    if (last?.__pdf) {
+      items.push("-", { label: "Open PDF", action: () => window.open(last.url, "_blank", "noopener") });
+    } else if (last !== undefined) {
+      items.push("-", { label: "Copy result", action: () => copyText(toText(last)) });
     }
     const wired = state.edges.some((e) => e.from === node.id || e.to === node.id);
     items.push("-");
@@ -760,6 +913,11 @@
     // Dropped on a PDF input block: load into that block.
     const target = findNode(e.target.closest?.(".node")?.dataset.id);
     if (target?.type === "input" && sourceOf(target) === "pdf" && pdfs.length === 1) return loadPdf(target, pdfs[0]);
+    // Dropped on an Output block: use it as that block's PDF template.
+    if (target?.type === "output" && pdfs.length === 1) {
+      if (!isPdfOut(target)) { target.data.saveAs = "pdf"; changedShape(target); }
+      return loadTemplate(target, pdfs[0]);
+    }
     const at = screenToWorld(e.clientX, e.clientY);
     pdfs.forEach((file, i) => {
       const node = addNode("input", { x: at.x + i * 30, y: at.y + i * 30 },

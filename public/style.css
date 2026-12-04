@@ -171,3 +171,13 @@ button, select, textarea, input { font: inherit; color: inherit; }
 .node .pdf-info { font-size: 12px; background: var(--bg); border: 1px dashed var(--border); border-radius: 6px; padding: 6px; word-break: break-word; }
 .node .pdf-box button { align-self: flex-start; background: transparent; border: 1px solid var(--border); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
 .node .pdf-box button:hover { border-color: var(--accent); }
+
+.node .row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.node a.button, .node .row button {
+  display: inline-block; text-decoration: none; color: var(--text); font-size: 12px;
+  background: transparent; border: 1px solid var(--border); border-radius: 6px; padding: 4px 10px; cursor: pointer;
+}
+.node a.button:hover, .node .row button:hover { border-color: var(--accent); }
+.node .result .row { margin: 6px 0 4px; }
+.node .result .warn { color: var(--function); font-size: 11px; margin-top: 3px; }
+.node[data-type="output"].pdf-out .kind { background: var(--pdf); }

@@ -8,7 +8,7 @@ A canvas where you place blocks and wire them together. Data flows from left to 
 | **Function** | Your own JavaScript. Use `input` (the first incoming value), `inputs` (all incoming values, in wire order) or `byName["Block name"]` (an incoming value by the name of the block it came from) and `return` a result. `await` works too. |
 | **AI Agent** | Sends whatever comes in to Claude with your instructions, and passes Claude's reply on. |
 | **Memory** | Basic instructions for AI agents, like a tone or facts about your business. Wire it into AI Agent blocks and they follow it as background rules, not as input. Tick *Apply to every AI agent* to cover all agents without wires. |
-| **Output** | Shows the final result. |
+| **Output** | Shows the final result, or **saves it as a PDF**. Give a PDF output a **template PDF** to keep your own design: if the template has fillable form fields, they're filled in by name (send a JSON object with the field names, or wire in blocks named after the fields); if it doesn't (a letterhead, a branded page), its pages stay as the background and the text is written inside the margins you set, flowing onto more pages. Markdown `#` headings and `-` bullets are formatted. |
 
 Any block's output can go to any number of other blocks, and a block can take several inputs. When you press **▶ Run flow**, each block starts as soon as the blocks feeding it have finished, so separate branches run at the same time.
 
@@ -34,6 +34,13 @@ Optional settings (environment variables):
 | `AGENT_TIMEOUT_MS` | `300000` | Stop an agent call after this long |
 
 The server only listens on `localhost`, because it runs Claude on your account.
+
+Templates and generated PDFs are kept on your computer in the `data/` folder (set `FLOW_DATA_DIR` to use another folder). Each run saves a new PDF there, so nothing gets overwritten.
+
+**PDF tips**
+- To make a template with fillable fields, add form fields to your PDF in Adobe Acrobat, LibreOffice (export as PDF with "Create PDF form") or a similar editor, and give each field a clear name like `name` or `summary`.
+- For a letterhead template, use the margin settings to keep the text clear of your header and footer. "Page 1 top margin" lets the first page leave room for a bigger header.
+- Text that runs right to left (Persian, Arabic, Hebrew) isn't laid out correctly yet.
 
 ## Using the canvas
 

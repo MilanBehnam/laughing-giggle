@@ -5,6 +5,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
+import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -16,6 +17,10 @@ const AGENT_TIMEOUT_MS = Number(process.env.AGENT_TIMEOUT_MS) || 5 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 20 * 1000;
 const FETCH_MAX_BYTES = 25 * 1024 * 1024;
 const BODY_MAX_BYTES = 40 * 1024 * 1024; // a 25 MB PDF is ~34 MB once base64-encoded
+// Templates and generated PDFs are kept here, on your computer.
+const DATA_DIR = path.resolve(process.env.FLOW_DATA_DIR || path.join(here, "data"));
+const TEMPLATE_DIR = path.join(DATA_DIR, "templates");
+const OUTPUT_DIR = path.join(DATA_DIR, "outputs");
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -206,13 +211,93 @@ function guessType(body) {
   try { JSON.parse(body); return "application/json"; } catch { return "text/plain; charset=utf-8"; }
 }
 
+// ---------- PDF output ----------
+let pdfOut;
+async function loadPdfOut() {
+  if (!pdfOut) {
+    try {
+      pdfOut = await import("./pdf-output.js");
+    } catch {
+      throw new Error("The PDF writer isn't installed. Stop the app, run `npm install` in its folder, then `npm start` again.");
+    }
+  }
+  return pdfOut;
+}
+
+const TEMPLATE_ID = /^[a-f0-9]{16}$/;
+
+async function saveTemplate({ name, data }) {
+  const bytes = Buffer.from(String(data || ""), "base64");
+  if (bytes.subarray(0, 5).toString() !== "%PDF-") throw new Error("That file isn't a PDF.");
+  const { describeTemplate } = await loadPdfOut();
+  const info = await describeTemplate(bytes);
+  const id = crypto.randomBytes(8).toString("hex");
+  await fs.mkdir(TEMPLATE_DIR, { recursive: true });
+  await fs.writeFile(path.join(TEMPLATE_DIR, `${id}.pdf`), bytes);
+  return { id, name: String(name || "template.pdf"), ...info };
+}
+
+function safeFileName(name) {
+  const base = String(name || "output").replace(/\.pdf$/i, "").replace(/[^\p{L}\p{N} ._-]+/gu, "-").trim().slice(0, 80);
+  return (base || "output") + ".pdf";
+}
+
+async function makePdf({ templateId, content, fileName, options }) {
+  const { renderPdf } = await loadPdfOut();
+  let templateBytes = null;
+  if (templateId) {
+    if (!TEMPLATE_ID.test(templateId)) throw new Error("Unknown template.");
+    try {
+      templateBytes = await fs.readFile(path.join(TEMPLATE_DIR, `${templateId}.pdf`));
+    } catch {
+      throw new Error("The template file is missing on this computer. Choose the template PDF again.");
+    }
+  }
+  const result = await renderPdf({ templateBytes, content, options });
+  const name = safeFileName(fileName);
+  const stored = `${Date.now()}-${name}`;
+  await fs.mkdir(OUTPUT_DIR, { recursive: true });
+  await fs.writeFile(path.join(OUTPUT_DIR, stored), result.bytes);
+  return {
+    url: `/files/outputs/${encodeURIComponent(stored)}`,
+    fileName: name,
+    savedTo: path.join(OUTPUT_DIR, stored),
+    pages: result.pages,
+    mode: result.mode,
+    filled: result.filled,
+    warnings: result.warnings,
+  };
+}
+
+async function serveDataFile(req, res, urlPath, asDownload) {
+  const m = urlPath.match(/^\/files\/(outputs|templates)\/([^/]+)$/);
+  if (!m) return sendJson(res, 404, { error: "Not found" });
+  const dir = m[1] === "outputs" ? OUTPUT_DIR : TEMPLATE_DIR;
+  const file = path.join(dir, m[2]);
+  if (path.dirname(file) !== dir || !file.endsWith(".pdf")) return sendJson(res, 403, { error: "Forbidden" });
+  try {
+    const data = await fs.readFile(file);
+    const shown = m[1] === "outputs" ? m[2].replace(/^\d+-/, "") : "template.pdf";
+    res.writeHead(200, {
+      "Content-Type": "application/pdf",
+      "Content-Disposition": `${asDownload ? "attachment" : "inline"}; filename*=UTF-8''${encodeURIComponent(shown)}`,
+    });
+    res.end(data);
+  } catch {
+    sendJson(res, 404, { error: "That file no longer exists." });
+  }
+}
+
 // Only accept API calls from this app's own page. Requiring a JSON content type forces a
 // browser preflight for cross-site requests (which this server never approves), and the Host
 // check stops DNS-rebinding tricks. Together, other websites can't use your claude CLI or
 // make requests through this server.
-function isTrustedApiRequest(req) {
+function isLocalHost(req) {
   const host = (req.headers.host || "").toLowerCase();
-  const okHost = host === `localhost:${PORT}` || host === `127.0.0.1:${PORT}`;
+  return host === `localhost:${PORT}` || host === `127.0.0.1:${PORT}`;
+}
+function isTrustedApiRequest(req) {
+  const okHost = isLocalHost(req);
   const okType = (req.headers["content-type"] || "").toLowerCase().startsWith("application/json");
   return okHost && okType;
 }
@@ -234,13 +319,24 @@ const server = http.createServer(async (req, res) => {
       if (pdf.empty) throw new Error("This PDF has no selectable text (it may be scanned images), so there's nothing to read.");
       return sendJson(res, 200, { text: pdf.text, pages: pdf.pages });
     }
+    if (req.method === "POST" && req.url === "/api/template") {
+      return sendJson(res, 200, await saveTemplate(await readBody(req)));
+    }
+    if (req.method === "POST" && req.url === "/api/render-pdf") {
+      return sendJson(res, 200, await makePdf(await readBody(req)));
+    }
     if (req.method === "POST" && req.url === "/api/fetch") {
       const body = await readBody(req);
       return sendJson(res, 200, await fetchUrl(body));
     }
 
     if (req.method === "GET") {
-      const urlPath = decodeURIComponent(new URL(req.url, "http://x").pathname);
+      const reqUrl = new URL(req.url, "http://x");
+      const urlPath = decodeURIComponent(reqUrl.pathname);
+      if (urlPath.startsWith("/files/")) {
+        if (!isLocalHost(req)) return sendJson(res, 403, { error: "Forbidden" });
+        return serveDataFile(req, res, urlPath, reqUrl.searchParams.has("download"));
+      }
       const rel = urlPath === "/" ? "index.html" : urlPath.replace(/^\/+/, "");
       const file = path.join(publicDir, rel);
       if (!file.startsWith(publicDir)) return sendJson(res, 403, { error: "Forbidden" });
