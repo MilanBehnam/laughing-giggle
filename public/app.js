@@ -60,6 +60,38 @@
         return body.output;
       },
     },
+    web: {
+      label: "Web URL",
+      hasIn: true,
+      hasOut: true,
+      defaults: () => ({ title: "Web URL", url: "https://example.com", method: "GET", format: "readable text" }),
+      fields: [
+        { key: "url", label: "URL", kind: "text", placeholder: "https://…" },
+        { key: "method", label: "Method", kind: "select", options: ["GET", "POST"] },
+        { key: "format", label: "Result", kind: "select", options: ["readable text", "raw"] },
+      ],
+      help: "Fetches the URL when the flow runs. Put {{input}} in the URL to insert an incoming value. With POST, the incoming value is sent as the body. JSON responses come back as data.",
+      run: async (node, inputs) => {
+        const incoming = inputs.length ? toText(inputs[0]) : "";
+        let url = (node.data.url || "").trim();
+        if (!url && incoming) url = incoming.trim();
+        url = url.replace(/\{\{\s*input\s*\}\}/g, encodeURIComponent(incoming));
+        if (!url) throw new Error("Enter a URL.");
+        const res = await fetch("/api/fetch", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            url,
+            method: node.data.method,
+            body: node.data.method === "POST" ? incoming : undefined,
+            format: node.data.format === "raw" ? "raw" : "text",
+          }),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(body.error || `Request failed (${res.status})`);
+        return body.output;
+      },
+    },
     memory: {
       label: "Memory",
       hasIn: false,
@@ -200,7 +232,14 @@
         body.append(row);
         continue;
       }
-      if (f.kind === "select") {
+      if (f.kind === "text") {
+        input = document.createElement("input");
+        input.type = "text";
+        input.className = "field";
+        input.spellcheck = false;
+        if (f.placeholder) input.placeholder = f.placeholder;
+        input.addEventListener("input", () => { node.data[f.key] = input.value; save(); });
+      } else if (f.kind === "select") {
         input = document.createElement("select");
         for (const o of f.options) input.add(new Option(o, o));
         input.addEventListener("change", () => { node.data[f.key] = input.value; save(); });
