@@ -93,7 +93,11 @@ async function fillForm(doc, content, options) {
   for (const [key, raw] of Object.entries(values)) {
     const field = fields.get(key);
     if (!field) { warnings.push(`No field named "${key}" in the template.`); continue; }
-    const value = raw == null ? "" : typeof raw === "object" ? JSON.stringify(raw) : String(raw);
+    // Lists become one bullet per line; other data is written out as text.
+    const value = raw == null ? ""
+      : Array.isArray(raw) ? raw.map((v) => `• ${typeof v === "object" ? JSON.stringify(v) : v}`).join("\n")
+      : typeof raw === "object" ? JSON.stringify(raw)
+      : String(raw);
     try {
       if (field instanceof PDFTextField) {
         const max = field.getMaxLength();

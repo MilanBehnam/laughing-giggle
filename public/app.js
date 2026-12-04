@@ -90,7 +90,7 @@
           placeholder: "positive\nnegative\nmixed", when: (n) => n.data.outputType === "choice" },
       ],
       help: (node) => ({
-        fields: "The answer always has exactly these fields. Types: text, number, yes/no, list, or options like A | B | C. " +
+        fields: "The answer always has exactly these fields. Types: text, number, yes/no, options like A | B | C, or a list: [] (text), number[], [A | B | C]. " +
           "Next blocks get the data: in a Function use input.level, a PDF form fills fields with the same names.",
         choice: "The answer is always exactly one of these choices.",
       })[node.data.outputType] ||
@@ -203,18 +203,39 @@
       let description = "";
       const dash = rest.search(/\s[-–—]\s/);
       if (dash >= 0) { description = rest.slice(dash + 3).trim(); rest = rest.slice(0, dash).trim(); }
-      const t = rest.toLowerCase();
-      let schema;
-      if (rest.includes("|")) schema = { type: "string", enum: rest.split("|").map((o) => o.trim()).filter(Boolean) };
-      else if (/^(number|num|integer|int|amount|score)$/.test(t)) schema = { type: "number" };
-      else if (/^(yes\/no|yes-no|boolean|bool|true\/false|checkbox)$/.test(t)) schema = { type: "boolean" };
-      else if (/^(list|array|list of text|tags)$/.test(t)) schema = { type: "array", items: { type: "string" } };
-      else if (!t || /^(text|string|str)$/.test(t)) schema = { type: "string" };
-      else throw new Error(`Unknown type "${rest}" for field "${name}". Use text, number, yes/no, list, or options like A | B | C.`);
+      const schema = typeSchema(rest);
+      if (!schema) {
+        throw new Error(`Unknown type "${rest}" for field "${name}". Use text, number, yes/no, ` +
+          "options like A | B | C, or a list: [] or list (of text), number[], list of yes/no, [A | B | C].");
+      }
       if (description) schema.description = description;
       fields.push({ name, schema });
     }
     return fields;
+  }
+
+  // One type written by a person -> JSON Schema. Lists can be written many ways:
+  // [], list, array, tags, text[], number[], [number], list of numbers, [A | B | C], list of A | B | C.
+  function typeSchema(raw) {
+    const t = raw.trim();
+    const lower = t.toLowerCase();
+    const list = (inner) => {
+      const items = inner && inner.trim() ? typeSchema(inner) : { type: "string" };
+      return items ? { type: "array", items } : null;
+    };
+    let m;
+    if ((m = t.match(/^\[(.*)\]$/))) return list(m[1]);
+    if ((m = t.match(/^(.+?)\s*\[\]$/))) return list(m[1]);
+    if ((m = t.match(/^(?:list|array)(?:\s+of\s+(.+))?$/i))) return list(m[1]);
+    if (/^(tags|items|bullets|lines)$/.test(lower)) return list("");
+    if (t.includes("|")) {
+      const options = t.split("|").map((o) => o.trim()).filter(Boolean);
+      return options.length ? { type: "string", enum: [...new Set(options)] } : null;
+    }
+    if (/^(numbers?|nums?|integers?|ints?|amounts?|scores?|decimals?)$/.test(lower)) return { type: "number" };
+    if (/^(yes\/no|yes-no|booleans?|bools?|true\/false|checkbox(es)?)$/.test(lower)) return { type: "boolean" };
+    if (!t || /^(texts?|strings?|str|words?|sentences?|paragraphs?)$/.test(lower)) return { type: "string" };
+    return null;
   }
 
   function agentSchema(node) {
