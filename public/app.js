@@ -137,6 +137,7 @@
       run: async (node, inputs, memory = [], byName = {}) => {
         const input = joinInputs(inputs, byName);
         const schema = agentSchema(node);
+        if (!node.data.server) throw new Error("Choose an app (MCP server) in this block first. Set one up as described in the README under \"Connecting apps\".");
         const body = await api("/api/mcp/run", {
           server: node.data.server, tools: node.data.tools, instructions: node.data.instructions,
           effort: node.data.effort, input, memory, schema,
@@ -847,6 +848,27 @@
   const READ_TOOL = /^(get|read|list|search|find|fetch|query|view|show|describe|export|download|lookup|retrieve|count|check|status|whoami|me)(_|-|[A-Z]|$)/i;
   const isReadTool = (name) => READ_TOOL.test(name) || /(_|^)(get|read|list|search|fetch)(_|$)/i.test(name);
 
+  // Imported flows can't know your app's exact name or tool names, so an MCP block may carry
+  // hints: appHint (a pattern for the app name, e.g. "google.*doc") and toolsPreset ("read" or "all").
+  // They're applied once, when the list of apps has loaded.
+  function applyMcpPresets(node) {
+    if (!mcpList) return;
+    const servers = mcpList.servers;
+    if (!node.data.server && node.data.appHint) {
+      let re;
+      try { re = new RegExp(node.data.appHint, "i"); } catch { re = null; }
+      const match = re && (servers.find((s) => re.test(s.name) && s.status === "connected") || servers.find((s) => re.test(s.name)));
+      if (match) node.data.server = match.name;
+    }
+    const srv = servers.find((s) => s.name === node.data.server);
+    if (srv?.tools?.length && node.data.toolsPreset && !(node.data.tools || []).length) {
+      node.data.tools = srv.tools.filter(node.data.toolsPreset === "all" ? () => true : isReadTool);
+      delete node.data.toolsPreset;
+      delete node.data.appHint;
+      save();
+    }
+  }
+
   function renderMcpServerField(node) {
     const box = document.createElement("div");
     box.className = "mcp-box";
@@ -867,6 +889,7 @@
       if (!mcpLoading && !mcpError) loadMcpList();
     } else {
       const servers = mcpList.servers;
+      applyMcpPresets(node);
       select.add(new Option(servers.length ? "Choose an app…" : "No MCP servers set up", ""));
       const dot = (st) => (st === "connected" ? "● " : "○ ");
       for (const srv of servers) select.add(new Option(`${dot(srv.status)}${srv.name}${srv.status === "connected" ? "" : ` (${srv.status})`}`, srv.name));

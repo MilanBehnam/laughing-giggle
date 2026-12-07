@@ -68,6 +68,12 @@ An MCP block can only use the tools ticked on it; anything else is refused, and 
 4. The flow stops at **Pick for my resume**. Tick the items you want in your resume and cover letter, add a note if you like, and press **Continue**.
 5. **Update resume** and **Write cover letter** run side by side and save `resume.pdf` and `cover-letter.pdf`. Give either Output a template PDF to use your own design.
 
+**Resume in Google Docs instead?** Import `examples/job-application-google-doc.json`. It reads your resume from a Google Doc and, after you pick, **edits that Google Doc directly** through MCP (adding the picked bullets and keywords without deleting anything), then shows a list of what it changed. The cover letter is still saved as a PDF.
+
+1. Set up a Google Docs MCP server first (see [Connecting apps](#connecting-apps-mcp)). After import, the MCP blocks pick an app with "Google", "Docs" or "Drive" in its name. **My resume** gets the reading tools, and **Update resume in Google Doc** gets all tools. Check both blocks and change the app or tools if needed.
+2. Make a copy of your resume in Google Docs for this job (File → Make a copy) and paste the copy's link into **Resume Google Doc**. That way your original stays untouched.
+3. Paste the job description, press **▶ Run flow**, tick your picks and press **Continue**.
+
 The **Ground rules** memory tells every agent never to invent experience, so everything comes from your resume. Edit it to add your own preferences.
 
 ## Using the canvas

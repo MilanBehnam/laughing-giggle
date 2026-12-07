@@ -1,0 +1,212 @@
+{
+  "nodes": [
+    {
+      "id": "rules",
+      "type": "memory",
+      "x": 380,
+      "y": -330,
+      "data": {
+        "title": "Ground rules",
+        "global": true,
+        "text": "You help me apply for jobs.\nNever invent experience, skills, employers, job titles, dates, degrees or numbers that are not in my resume.\nYou may rephrase and reorder what is in my resume, and use the wording of the job description where it truthfully fits.\nWrite in clear, plain English. No clichés like \"I am writing to express my interest\"."
+      }
+    },
+    {
+      "id": "doc",
+      "type": "input",
+      "x": 0,
+      "y": 560,
+      "data": {
+        "title": "Resume Google Doc",
+        "source": "text",
+        "url": "",
+        "method": "GET",
+        "format": "readable text",
+        "text": "Paste the link to your resume Google Doc here.\nTip: make a copy for this job first (File > Make a copy) and paste the copy's link, so your original stays as it is."
+      }
+    },
+    {
+      "id": "resume",
+      "type": "mcp",
+      "x": 380,
+      "y": 560,
+      "data": {
+        "server": "",
+        "tools": [],
+        "effort": "low",
+        "outputType": "text",
+        "outputFields": "",
+        "outputChoices": "",
+        "appHint": "google.*doc|docs|drive",
+        "title": "My resume",
+        "toolsPreset": "read",
+        "instructions": "Read the Google Doc whose link is in the input and return its full text. Keep the headings, bullet points and order as they are in the document."
+      }
+    },
+    {
+      "id": "job",
+      "type": "input",
+      "x": 0,
+      "y": -120,
+      "data": {
+        "title": "Job description",
+        "source": "text",
+        "url": "",
+        "method": "GET",
+        "format": "readable text",
+        "text": "Paste the job description here, or switch Source to Web URL or PDF document."
+      }
+    },
+    {
+      "id": "extract",
+      "type": "agent",
+      "x": 380,
+      "y": -120,
+      "data": {
+        "title": "Extract key values",
+        "effort": "medium",
+        "outputType": "fields",
+        "outputChoices": "",
+        "instructions": "Read the job description and compare it with my resume.\nExtract the key values of the job. In missing_from_resume list requirements and keywords from the job that my resume does not show.\nIn suggested_bullets write resume bullet points (one sentence each) that highlight experience I really have, rewritten to match this job. Each must be backed by my resume.",
+        "outputFields": "job_title: text\ncompany: text\nlocation: text\nseniority: Junior | Medior | Senior | Lead | Unknown\nmust_have: [] - required skills and qualifications\nnice_to_have: [] - optional or preferred skills\nkeywords: [] - important terms and technologies to mirror\nresponsibilities: [] - main tasks of the role\nmissing_from_resume: [] - requirements my resume does not show\nsuggested_bullets: [] - new resume bullets, based only on experience in my resume"
+      }
+    },
+    {
+      "id": "review",
+      "type": "review",
+      "x": 760,
+      "y": -120,
+      "data": {
+        "title": "Pick for my resume",
+        "note": "",
+        "picks": {}
+      }
+    },
+    {
+      "id": "update",
+      "type": "mcp",
+      "x": 1140,
+      "y": -260,
+      "data": {
+        "server": "",
+        "tools": [],
+        "effort": "high",
+        "outputType": "text",
+        "outputFields": "",
+        "outputChoices": "",
+        "appHint": "google.*doc|docs|drive",
+        "title": "Update resume in Google Doc",
+        "toolsPreset": "all",
+        "instructions": "Edit the Google Doc whose link is in \"Resume Google Doc\". Change only that document.\nUse ONLY the items I picked in \"Pick for my resume\" (plus my note, if any):\n- add picked suggested bullets under the job they belong to,\n- work picked keywords and skills into the Skills section or existing bullets where \"My resume\" truthfully supports them.\nDo not delete anything, do not touch employers, titles or dates, and keep the document's existing style.\nReply with a short list of every change you made."
+      }
+    },
+    {
+      "id": "cover",
+      "type": "agent",
+      "x": 1140,
+      "y": 160,
+      "data": {
+        "title": "Write cover letter",
+        "effort": "high",
+        "outputType": "text",
+        "outputFields": "",
+        "outputChoices": "",
+        "instructions": "Write a cover letter for this job, 250-350 words, 3-4 paragraphs.\nFocus on the items I picked in \"Pick for my resume\" and back each claim with something from my resume. Use my note if there is one.\nAddress it to the company's hiring team (no made-up names). Start with \"Dear Hiring Team,\" and end with \"Kind regards,\" and my name from the resume.\nReply with the letter text only."
+      }
+    },
+    {
+      "id": "changes",
+      "type": "output",
+      "x": 1520,
+      "y": -260,
+      "data": {
+        "title": "What changed in the doc",
+        "saveAs": "show",
+        "fileName": "",
+        "margins": "25 20 25 20",
+        "firstTop": "",
+        "fontSize": "11",
+        "font": "sans",
+        "flatten": true
+      }
+    },
+    {
+      "id": "out-cover",
+      "type": "output",
+      "x": 1520,
+      "y": 160,
+      "data": {
+        "title": "Cover letter",
+        "saveAs": "pdf",
+        "fileName": "cover-letter",
+        "margins": "25 22 25 22",
+        "firstTop": "",
+        "fontSize": "11",
+        "font": "serif",
+        "flatten": true
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "from": "doc",
+      "to": "resume"
+    },
+    {
+      "id": "e2",
+      "from": "job",
+      "to": "extract"
+    },
+    {
+      "id": "e3",
+      "from": "resume",
+      "to": "extract"
+    },
+    {
+      "id": "e4",
+      "from": "extract",
+      "to": "review"
+    },
+    {
+      "id": "e5",
+      "from": "doc",
+      "to": "update"
+    },
+    {
+      "id": "e6",
+      "from": "resume",
+      "to": "update"
+    },
+    {
+      "id": "e7",
+      "from": "review",
+      "to": "update"
+    },
+    {
+      "id": "e8",
+      "from": "job",
+      "to": "cover"
+    },
+    {
+      "id": "e9",
+      "from": "resume",
+      "to": "cover"
+    },
+    {
+      "id": "e10",
+      "from": "review",
+      "to": "cover"
+    },
+    {
+      "id": "e11",
+      "from": "update",
+      "to": "changes"
+    },
+    {
+      "id": "e12",
+      "from": "cover",
+      "to": "out-cover"
+    }
+  ]
+}
