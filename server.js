@@ -126,11 +126,17 @@ function runClaudeStream(args, stdinText, { stopAfterInit = false, timeoutMs = A
 let mcpCache = null;
 async function listMcp({ refresh } = {}) {
   if (mcpCache && !refresh && Date.now() - mcpCache.at < 5 * 60 * 1000) return mcpCache.data;
-  const run = await runClaudeStream(
-    [...(await mcpConfigArgs()), "--tools", "", "--no-session-persistence", "--max-turns", "1"],
-    "Reply with OK.",
-    { stopAfterInit: true, timeoutMs: 90 * 1000 },
-  );
+  // Slow apps (e.g. remote ones that sign in) can still be "pending" when Claude starts; try again a couple of times.
+  let run;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt) await new Promise((r) => setTimeout(r, 3000));
+    run = await runClaudeStream(
+      [...(await mcpConfigArgs()), "--tools", "", "--no-session-persistence", "--max-turns", "1"],
+      "Reply with OK.",
+      { stopAfterInit: true, timeoutMs: 90 * 1000 },
+    );
+    if (!(run.init?.mcp_servers || []).some((s) => s.status === "pending")) break;
+  }
   const tools = run.init?.tools || [];
   const servers = (run.init?.mcp_servers || []).map((srv) => {
     const prefix = mcpToolPrefix(srv.name);
@@ -141,7 +147,7 @@ async function listMcp({ refresh } = {}) {
     };
   });
   const data = { servers, configFile: MCP_CONFIG };
-  mcpCache = { at: Date.now(), data };
+  if (!servers.some((s) => s.status === "pending")) mcpCache = { at: Date.now(), data };
   return data;
 }
 

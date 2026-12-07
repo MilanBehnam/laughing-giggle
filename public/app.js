@@ -920,6 +920,7 @@
     return box;
   }
 
+  const mcpToolFilter = new Map(); // nodeId -> filter text, kept while the block re-renders
   function renderMcpToolsField(node) {
     const box = document.createElement("div");
     box.className = "mcp-box";
@@ -934,9 +935,22 @@
     }
     const list = document.createElement("div");
     list.className = "tool-list";
+    if (tools.length > 8) {
+      const filter = Object.assign(document.createElement("input"), { type: "search", className: "tool-filter",
+        placeholder: `Filter ${tools.length} tools…`, value: mcpToolFilter.get(node.id) || "" });
+      const apply = () => {
+        const q = filter.value.trim().toLowerCase();
+        mcpToolFilter.set(node.id, filter.value);
+        for (const row of list.children) row.hidden = !!q && !row.dataset.tool.toLowerCase().includes(q);
+      };
+      filter.addEventListener("input", apply);
+      queueMicrotask(apply);
+      box.append(filter);
+    }
     for (const t of tools) {
       const row = document.createElement("label");
       row.className = "check";
+      row.dataset.tool = t;
       const cb = Object.assign(document.createElement("input"), { type: "checkbox", checked: chosen.has(t) });
       cb.addEventListener("change", () => {
         const set = new Set(node.data.tools || []);
@@ -1203,8 +1217,18 @@
   });
 
   // Zoom around the cursor.
+  function canScroll(el) {
+    for (; el && el !== viewport; el = el.parentElement) {
+      if (el.scrollHeight <= el.clientHeight + 1) continue;
+      const oy = getComputedStyle(el).overflowY;
+      if (oy !== "auto" && oy !== "scroll") continue;
+      return true; // never zoom while the pointer is over something that scrolls
+    }
+    return false;
+  }
   viewport.addEventListener("wheel", (e) => {
-    if (e.target.closest("textarea, .result") && !e.ctrlKey) return; // let text areas scroll
+    // Let anything inside a block that can scroll (text areas, results, the tool list…) scroll.
+    if (!e.ctrlKey && canScroll(e.target)) return;
     e.preventDefault();
     const before = screenToWorld(e.clientX, e.clientY);
     view.k = Math.min(2, Math.max(0.25, view.k * Math.exp(-e.deltaY * 0.0015)));
