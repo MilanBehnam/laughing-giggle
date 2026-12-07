@@ -70,7 +70,7 @@ An MCP block can only use the tools ticked on it; anything else is refused, and 
 
 **Resume in Google Docs instead?** Import `examples/job-application-google-doc.json`. It reads your resume from a Google Doc and, after you pick, **edits that Google Doc directly** through MCP (adding the picked bullets and keywords without deleting anything), then shows a list of what it changed. The cover letter is still saved as a PDF.
 
-1. Set up a Google Docs MCP server first (see [Connecting apps](#connecting-apps-mcp)). After import, the MCP blocks pick an app with "Google", "Docs" or "Drive" in its name. **My resume** gets the reading tools, and **Update resume in Google Doc** gets all tools. Check both blocks and change the app or tools if needed.
+1. Set up a Google Docs MCP server first (see **Connecting apps (MCP)** under "Run it"). After import, the MCP blocks pick an app with "Google", "Docs" or "Drive" in its name. **My resume** gets the reading tools, and **Update resume in Google Doc** gets all tools. Check both blocks and change the app or tools if needed.
 2. Make a copy of your resume in Google Docs for this job (File → Make a copy) and paste the copy's link into **Resume Google Doc**. That way your original stays untouched.
 3. Paste the job description, press **▶ Run flow**, tick your picks and press **Continue**.
 
