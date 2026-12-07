@@ -101,8 +101,8 @@
       ],
       help: (node) => FORMAT_HELP[node.data.outputType] ||
         "Incoming values are joined and sent to Claude with these instructions. Wired Memory blocks are added as background rules.",
-      run: async (node, inputs, memory = []) => {
-        const input = inputs.map(toText).join("\n\n");
+      run: async (node, inputs, memory = [], byName = {}) => {
+        const input = joinInputs(inputs, byName);
         const schema = agentSchema(node);
         const body = await api("/api/agent", { instructions: node.data.instructions, effort: node.data.effort, input, memory, schema });
         return node.data.outputType === "choice" ? body.output.choice : body.output;
@@ -134,8 +134,8 @@
       help: (node) => FORMAT_HELP[node.data.outputType] ||
         "Claude does this using the app's tools, and can only use the tools ticked above. Incoming values are passed along. " +
         "Reading returns the content; changing something returns a summary of what changed.",
-      run: async (node, inputs, memory = []) => {
-        const input = inputs.map(toText).join("\n\n");
+      run: async (node, inputs, memory = [], byName = {}) => {
+        const input = joinInputs(inputs, byName);
         const schema = agentSchema(node);
         const body = await api("/api/mcp/run", {
           server: node.data.server, tools: node.data.tools, instructions: node.data.instructions,
@@ -144,6 +144,16 @@
         mcpRunInfo.set(node.id, { used: body.used, blocked: body.blocked });
         return node.data.outputType === "choice" ? body.output.choice : body.output;
       },
+    },
+    review: {
+      label: "Review",
+      hasIn: true,
+      hasOut: true,
+      defaults: () => ({ title: "Review", note: "", picks: {} }),
+      fields: [{ kind: "review" }],
+      help: "When the flow gets here it pauses and shows what came in. Tick what to keep and press Continue: " +
+        "only the ticked items go on. Your picks are remembered for next time.",
+      run: (node, inputs) => waitForReview(node, inputs),
     },
     memory: {
       label: "Memory",
@@ -223,6 +233,7 @@
   const view = { x: 40, y: 40, k: 1 };
   let selected = null; // { kind: "node" | "edge", id }
   const results = new Map(); // nodeId -> { value?, error? }
+  const pendingReviews = new Map(); // nodeId -> { groups, info, resolve, reject } while waiting for the user
   const mcpRunInfo = new Map(); // nodeId -> { used, blocked } from the last MCP run
   let running = false;
 
@@ -388,6 +399,7 @@
     return n;
   }
   function load(data) {
+    [...pendingReviews.keys()].forEach(cancelReview);
     state = {
       nodes: (data.nodes || []).map(migrate).filter((n) => TYPES[n.type]),
       edges: data.edges || [],
@@ -470,6 +482,7 @@
       if (f.when && !f.when(node)) continue;
       if (f.kind === "pdf") { body.append(renderPdfField(node)); continue; }
       if (f.kind === "template") { body.append(renderTemplateField(node)); continue; }
+      if (f.kind === "review") { body.append(renderReviewField(node)); continue; }
       if (f.kind === "mcpServer") { body.append(renderMcpServerField(node)); continue; }
       if (f.kind === "mcpTools") { body.append(renderMcpToolsField(node)); continue; }
       if (f.kind === "templateFieldsButton") {
@@ -685,6 +698,135 @@
     state.edges.filter((e) => e.to === node.id).forEach((e) => refreshFieldsButton(e.from));
   }
 
+  // Several inputs are labeled with the name of the block they came from, so an agent
+  // can tell e.g. "Job description" and "My resume" apart.
+  function joinInputs(inputs, byName = {}) {
+    const names = Object.keys(byName);
+    if (inputs.length > 1 && names.length === inputs.length) {
+      return names.map((n) => `## ${n || "Input"}\n${toText(byName[n])}`).join("\n\n");
+    }
+    return inputs.map(toText).join("\n\n");
+  }
+
+  // ---------- Review block: the flow pauses until you pick ----------
+  function reviewItems(inputs) {
+    let value = inputs.length === 1 ? inputs[0] : null;
+    if (inputs.length > 1) {
+      const objs = inputs.map(parseObject);
+      value = objs.every(Boolean) ? Object.assign({}, ...objs) : inputs;
+    }
+    const obj = parseObject(value);
+    const info = [];   // single values: shown, always passed on
+    const groups = []; // lists: one checkbox per item
+    const itemsOf = (v) => (Array.isArray(v) ? v : String(v ?? "").split("\n"))
+      .map((x) => (typeof x === "string" ? x.replace(/^\s*([-*•]|\d+[.)])\s+/, "").trim() : toText(x)))
+      .filter(Boolean);
+    if (obj) {
+      for (const [key, v] of Object.entries(obj)) {
+        if (Array.isArray(v)) groups.push({ key, items: itemsOf(v) });
+        else info.push({ key, value: v });
+      }
+    } else {
+      groups.push({ key: "items", items: itemsOf(Array.isArray(value) ? value : toText(value)), plain: true });
+    }
+    return { info, groups };
+  }
+
+  function waitForReview(node, inputs) {
+    const { info, groups } = reviewItems(inputs);
+    return new Promise((resolve, reject) => {
+      pendingReviews.set(node.id, { info, groups, resolve, reject });
+      rerenderNode(node);
+      flash(`Waiting for you in "${node.data.title || "Review"}": tick what to keep, then Continue.`);
+      nodesEl.querySelector(`.node[data-id="${node.id}"]`)?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    });
+  }
+
+  const prettyKey = (k) => String(k).replace(/[_-]+/g, " ").replace(/^\w/, (c) => c.toUpperCase());
+
+  function renderReviewField(node) {
+    const box = document.createElement("div");
+    box.className = "review-box";
+    const pending = pendingReviews.get(node.id);
+    if (!pending) {
+      box.append(Object.assign(document.createElement("div"), { className: "pdf-info",
+        textContent: "Nothing to review yet. When the flow runs, the incoming items show up here as checkboxes." }));
+      return box;
+    }
+    node.data.picks ||= {};
+    for (const { key, value } of pending.info) {
+      const row = document.createElement("div");
+      row.className = "review-info";
+      row.append(Object.assign(document.createElement("b"), { textContent: prettyKey(key) + ": " }), document.createTextNode(toText(value)));
+      box.append(row);
+    }
+    for (const group of pending.groups) {
+      const remembered = new Set(node.data.picks[group.key] || []);
+      const head = document.createElement("div");
+      head.className = "review-head";
+      head.append(Object.assign(document.createElement("span"), { textContent: group.plain ? "Items" : prettyKey(group.key) }));
+      const boxes = [];
+      for (const [text, pick] of [["All", true], ["None", false]]) {
+        const b = Object.assign(document.createElement("button"), { type: "button", textContent: text });
+        b.addEventListener("click", () => boxes.forEach((cb) => { cb.checked = pick; }));
+        head.append(b);
+      }
+      box.append(head);
+      if (!group.items.length) box.append(Object.assign(document.createElement("div"), { className: "help", textContent: "(none)" }));
+      for (const item of group.items) {
+        const row = document.createElement("label");
+        row.className = "check review-item";
+        const cb = Object.assign(document.createElement("input"), { type: "checkbox", checked: remembered.has(item) });
+        cb.dataset.group = group.key;
+        cb.dataset.item = item;
+        boxes.push(cb);
+        row.append(cb, Object.assign(document.createElement("span"), { textContent: item }));
+        box.append(row);
+      }
+    }
+    box.append(Object.assign(document.createElement("label"), { textContent: "Anything to add (optional)" }));
+    const note = Object.assign(document.createElement("textarea"), { rows: 2, value: node.data.note || "",
+      placeholder: "e.g. Also mention my Kafka certification" });
+    note.addEventListener("input", () => { node.data.note = note.value; save(); });
+    box.append(note);
+
+    const row = document.createElement("div");
+    row.className = "row";
+    const go = Object.assign(document.createElement("button"), { type: "button", textContent: "Continue ▶", className: "primary" });
+    const stop = Object.assign(document.createElement("button"), { type: "button", textContent: "Cancel" });
+    go.addEventListener("click", () => {
+      const out = {};
+      for (const { key, value } of pending.info) out[key] = value;
+      for (const group of pending.groups) {
+        const picked = [...box.querySelectorAll("input[type=checkbox]")]
+          .filter((cb) => cb.dataset.group === group.key && cb.checked).map((cb) => cb.dataset.item);
+        node.data.picks[group.key] = picked;
+        out[group.key] = picked;
+      }
+      if (node.data.note?.trim()) out.note = node.data.note.trim();
+      pendingReviews.delete(node.id);
+      save();
+      rerenderNode(node);
+      const plain = pending.groups.length === 1 && pending.groups[0].plain && !out.note;
+      pending.resolve(plain ? out.items : out);
+    });
+    stop.addEventListener("click", () => {
+      pendingReviews.delete(node.id);
+      rerenderNode(node);
+      pending.reject(new Error("Cancelled. Nothing after this block was run."));
+    });
+    row.append(go, stop);
+    box.append(row);
+    return box;
+  }
+
+  function cancelReview(id) {
+    const pending = pendingReviews.get(id);
+    if (!pending) return;
+    pendingReviews.delete(id);
+    pending.reject(new Error("Cancelled."));
+  }
+
   // ---------- MCP block fields ----------
   let mcpList = null;        // { servers: [{ name, status, tools }] }
   let mcpLoading = null;     // Promise while loading
@@ -832,7 +974,10 @@
     el.classList.toggle("running", !!r?.running);
     if (!res) return;
     res.classList.remove("filled", "error");
-    if (!r || r.running) {
+    el.classList.toggle("waiting", pendingReviews.has(id));
+    if (pendingReviews.has(id)) {
+      res.textContent = "Waiting for you: tick what to keep above, then press Continue.";
+    } else if (!r || r.running) {
       res.textContent = r?.running ? "Running…" : "No result yet. Press ▶ Run flow.";
     } else if (r.error) {
       res.textContent = r.error;
@@ -921,6 +1066,7 @@
     return `${base} ${i}`;
   }
   function deleteNode(id) {
+    cancelReview(id);
     state.nodes = state.nodes.filter((n) => n.id !== id);
     state.edges = state.edges.filter((e) => e.from !== id && e.to !== id);
     results.delete(id);
@@ -1088,6 +1234,7 @@
       { label: "Function", action: add("function") },
       { label: "AI Agent", action: add("agent") },
       { label: "MCP app (Google Docs, …)", action: add("mcp") },
+      { label: "Review (you pick what goes on)", action: add("review") },
       { label: "Memory", action: add("memory") },
       { label: "Output", action: add("output") },
       { label: "Output: PDF file", action: add("output", { saveAs: "pdf", title: "PDF" }) },

@@ -1,0 +1,50 @@
+{
+  "nodes": [
+    { "id": "rules", "type": "memory", "x": 380, "y": -330, "data": {
+      "title": "Ground rules", "global": true,
+      "text": "You help me apply for jobs.\nNever invent experience, skills, employers, job titles, dates, degrees or numbers that are not in my resume.\nYou may rephrase and reorder what is in my resume, and use the wording of the job description where it truthfully fits.\nWrite in clear, plain English. No clichés like \"I am writing to express my interest\"." } },
+
+    { "id": "job", "type": "input", "x": 0, "y": -120, "data": {
+      "title": "Job description", "source": "text", "url": "", "method": "GET", "format": "readable text",
+      "text": "Paste the job description here, or switch Source to Web URL or PDF document." } },
+
+    { "id": "resume", "type": "input", "x": 0, "y": 260, "data": {
+      "title": "My resume", "source": "pdf", "text": "", "url": "", "method": "GET", "format": "readable text" } },
+
+    { "id": "extract", "type": "agent", "x": 380, "y": -120, "data": {
+      "title": "Extract key values", "effort": "medium", "outputType": "fields", "outputChoices": "",
+      "instructions": "Read the job description and compare it with my resume.\nExtract the key values of the job. In missing_from_resume list requirements and keywords from the job that my resume does not show.\nIn suggested_bullets write resume bullet points (one sentence each) that highlight experience I really have, rewritten to match this job. Each must be backed by my resume.",
+      "outputFields": "job_title: text\ncompany: text\nlocation: text\nseniority: Junior | Medior | Senior | Lead | Unknown\nmust_have: [] - required skills and qualifications\nnice_to_have: [] - optional or preferred skills\nkeywords: [] - important terms and technologies to mirror\nresponsibilities: [] - main tasks of the role\nmissing_from_resume: [] - requirements my resume does not show\nsuggested_bullets: [] - new resume bullets, based only on experience in my resume" } },
+
+    { "id": "review", "type": "review", "x": 760, "y": -120, "data": {
+      "title": "Pick for my resume", "note": "", "picks": {} } },
+
+    { "id": "update", "type": "agent", "x": 1140, "y": -260, "data": {
+      "title": "Update resume", "effort": "high", "outputType": "text", "outputFields": "", "outputChoices": "",
+      "instructions": "Rewrite my resume for this job, using ONLY the items I picked in \"Pick for my resume\" (plus my note, if any).\nWork the picked keywords and skills in where my resume truthfully supports them, and add the picked suggested bullets to the right job. Do not add anything I did not pick.\nKeep every employer, title and date exactly as in my resume.\nReply with the full resume in Markdown only: # Name, contact line, then ## sections with - bullets. No comments before or after." } },
+
+    { "id": "cover", "type": "agent", "x": 1140, "y": 160, "data": {
+      "title": "Write cover letter", "effort": "high", "outputType": "text", "outputFields": "", "outputChoices": "",
+      "instructions": "Write a cover letter for this job, 250-350 words, 3-4 paragraphs.\nFocus on the items I picked in \"Pick for my resume\" and back each claim with something from my resume. Use my note if there is one.\nAddress it to the company's hiring team (no made-up names). Start with \"Dear Hiring Team,\" and end with \"Kind regards,\" and my name from the resume.\nReply with the letter text only." } },
+
+    { "id": "out-resume", "type": "output", "x": 1520, "y": -260, "data": {
+      "title": "Updated resume", "saveAs": "pdf", "fileName": "resume",
+      "margins": "18 18 18 18", "firstTop": "", "fontSize": "10", "font": "sans", "flatten": true } },
+
+    { "id": "out-cover", "type": "output", "x": 1520, "y": 160, "data": {
+      "title": "Cover letter", "saveAs": "pdf", "fileName": "cover-letter",
+      "margins": "25 22 25 22", "firstTop": "", "fontSize": "11", "font": "serif", "flatten": true } }
+  ],
+  "edges": [
+    { "id": "e1", "from": "job", "to": "extract" },
+    { "id": "e2", "from": "resume", "to": "extract" },
+    { "id": "e3", "from": "extract", "to": "review" },
+    { "id": "e4", "from": "resume", "to": "update" },
+    { "id": "e5", "from": "review", "to": "update" },
+    { "id": "e6", "from": "job", "to": "cover" },
+    { "id": "e7", "from": "resume", "to": "cover" },
+    { "id": "e8", "from": "review", "to": "cover" },
+    { "id": "e9", "from": "update", "to": "out-resume" },
+    { "id": "e10", "from": "cover", "to": "out-cover" }
+  ]
+}

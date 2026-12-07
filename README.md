@@ -8,10 +8,11 @@ A canvas where you place blocks and wire them together. Data flows from left to 
 | **Function** | Your own JavaScript. Use `input` (the first incoming value), `inputs` (all incoming values, in wire order) or `byName["Block name"]` (an incoming value by the name of the block it came from) and `return` a result. `await` works too. |
 | **AI Agent** | Sends whatever comes in to Claude with your instructions, and passes Claude's reply on. Pick an **Answer format**: **Free text**; **Fields**, where you list the exact fields the answer must have, one per line as `name: type - description` (types: `text`, `number`, `yes/no`, options like `Junior \| Medior \| Senior`, or a list written as `[]` or `list` (text), `number[]`, `list of yes/no` or `[A \| B \| C]`), and the next blocks get structured data (`input.level` in a Function; PDF forms fill fields with the same names); or **One choice from a list**, where the answer is always exactly one of your choices. Wired to a PDF Output with a form template, the agent can copy that template's fields with one click. |
 | **MCP** | Works with another app (Google Docs, Notion, GitHub, …) through an MCP server. Pick the app, tick the **tools it may use** (reading tools are ticked by default; tools that can change things are labeled and start unticked), and say what to do, e.g. *"Read the Google Doc https://… and return its full text"* or *"In the Google Doc https://…, replace the Summary section with the incoming text."* Reading returns the content; changes return a summary of what changed, plus which tools were used. Has the same Answer format options as AI Agent. |
+| **Review** | Pauses the flow and lets **you** decide what goes on. When the run reaches it, every list in the incoming data shows up as checkboxes (with All / None), single values are shown for reference, and you can add a note. Press **Continue** to send on only what you ticked (same field names, plus `note`), or **Cancel** to stop the blocks after it. Your ticks are remembered for the next run. |
 | **Memory** | Basic instructions for AI agents, like a tone or facts about your business. Wire it into AI Agent blocks and they follow it as background rules, not as input. Tick *Apply to every AI agent* to cover all agents without wires. |
 | **Output** | Shows the final result, or **saves it as a PDF**. Give a PDF output a **template PDF** to keep your own design: if the template has fillable form fields, they're filled in by name (send a JSON object with the field names, or wire in blocks named after the fields); if it doesn't (a letterhead, a branded page), its pages stay as the background and the text is written inside the margins you set, flowing onto more pages. Markdown `#` headings and `-` bullets are formatted. |
 
-Any block's output can go to any number of other blocks, and a block can take several inputs. When you press **▶ Run flow**, each block starts as soon as the blocks feeding it have finished, so separate branches run at the same time.
+Any block's output can go to any number of other blocks, and a block can take several inputs. When an AI Agent or MCP block has several inputs, each one is labeled with the name of the block it came from, so instructions can say e.g. *"the items in \"Pick for my resume\""*. When you press **▶ Run flow**, each block starts as soon as the blocks feeding it have finished, so separate branches run at the same time.
 
 ## Run it
 
@@ -56,6 +57,18 @@ An MCP block can only use the tools ticked on it; anything else is refused, and 
 - To make a template with fillable fields, add form fields to your PDF in Adobe Acrobat, LibreOffice (export as PDF with "Create PDF form") or a similar editor, and give each field a clear name like `name` or `summary`.
 - For a letterhead template, use the margin settings to keep the text clear of your header and footer. "Page 1 top margin" lets the first page leave room for a bigger header.
 - Text that runs right to left (Persian, Arabic, Hebrew) isn't laid out correctly yet.
+
+## Ready-made pipeline: job application
+
+`examples/job-application.json` turns a job description into a tailored resume and a cover letter, with you choosing what goes in:
+
+1. Click **Import** and pick `examples/job-application.json`.
+2. In **My resume**, choose your resume PDF. In **Job description**, paste the text (or switch Source to Web URL or PDF document).
+3. Press **▶ Run flow**. **Extract key values** pulls out the job title, company, must-haves, nice-to-haves, keywords, responsibilities, what your resume is missing, and suggested resume bullets.
+4. The flow stops at **Pick for my resume**. Tick the items you want in your resume and cover letter, add a note if you like, and press **Continue**.
+5. **Update resume** and **Write cover letter** run side by side and save `resume.pdf` and `cover-letter.pdf`. Give either Output a template PDF to use your own design.
+
+The **Ground rules** memory tells every agent never to invent experience, so everything comes from your resume. Edit it to add your own preferences.
 
 ## Using the canvas
 
