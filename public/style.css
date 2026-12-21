@@ -194,8 +194,8 @@ button, select, textarea, input { font: inherit; color: inherit; }
   border: 1px solid currentColor; border-radius: 4px; padding: 0 4px; }
 .node .result .tools-used { margin-top: 6px; }
 
-.node[data-type="review"] { width: 340px; }
-.node[data-type="review"] .kind { background: #0e7490; }
+.node[data-type="feedback"] { width: 340px; }
+.node[data-type="feedback"] .kind { background: #0e7490; }
 .node.waiting { box-shadow: 0 0 0 3px color-mix(in srgb, #0e7490 45%, transparent); }
 .node.waiting .head::after { content: "waiting for you"; font-size: 11px; color: #0e7490; }
 .node .review-box { display: flex; flex-direction: column; gap: 4px; }
@@ -210,3 +210,13 @@ button, select, textarea, input { font: inherit; color: inherit; }
 .node .row button.primary { background: #0e7490; border-color: #0e7490; color: #fff; }
 .node .tool-filter { margin-bottom: 4px; }
 .node .tool-list .check[hidden] { display: none; }
+.node .fb-item { display: grid; grid-template-columns: 1fr auto; align-items: start; gap: 0 4px; }
+.node .fb-say { border: 0; background: transparent; cursor: pointer; font-size: 12px; padding: 0 2px; opacity: .55; }
+.node .fb-say:hover { opacity: 1; }
+.node .fb-why { grid-column: 1 / -1; font-size: 12px; margin: 2px 0 4px 20px; }
+.node .lessons { display: flex; flex-direction: column; gap: 3px; margin-top: 8px; padding-top: 6px; border-top: 1px dashed var(--border); }
+.node .lessons .fb-why { margin-left: 0; }
+.node .lesson { display: flex; gap: 6px; align-items: flex-start; font-size: 12px; line-height: 1.35;
+  background: color-mix(in srgb, #0e7490 8%, transparent); border-radius: 5px; padding: 3px 6px; }
+.node .lesson span { flex: 1; outline: none; cursor: text; }
+.node .lesson button { border: 0; background: transparent; color: var(--muted); cursor: pointer; padding: 0 2px; }

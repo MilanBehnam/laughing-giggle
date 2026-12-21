@@ -146,15 +146,19 @@
         return node.data.outputType === "choice" ? body.output.choice : body.output;
       },
     },
-    review: {
-      label: "Review",
+    feedback: {
+      label: "Feedback",
       hasIn: true,
       hasOut: true,
-      defaults: () => ({ title: "Review", note: "", picks: {} }),
-      fields: [{ kind: "review" }],
-      help: "When the flow gets here it pauses and shows what came in. Tick what to keep and press Continue: " +
-        "only the ticked items go on. Your picks are remembered for next time.",
-      run: (node, inputs) => waitForReview(node, inputs),
+      defaults: () => ({ title: "Feedback", picks: {}, dropped: {}, lessons: [], history: [], teach: "connected" }),
+      fields: [
+        { kind: "feedback" },
+        { key: "teach", label: "Use what it learned in", kind: "select",
+          options: [["connected", "AI blocks connected to this one"], ["all", "Every AI block in the flow"], ["off", "Nowhere (paused)"]] },
+      ],
+      help: "The flow pauses here. Keep or drop each item, tap 💬 to say why, and press Continue: only kept items go on. " +
+        "Claude turns your feedback into lessons, and the connected AI blocks follow them in every later run.",
+      run: (node, inputs) => waitForFeedback(node, inputs),
     },
     memory: {
       label: "Memory",
@@ -234,7 +238,8 @@
   const view = { x: 40, y: 40, k: 1 };
   let selected = null; // { kind: "node" | "edge", id }
   const results = new Map(); // nodeId -> { value?, error? }
-  const pendingReviews = new Map(); // nodeId -> { groups, info, resolve, reject } while waiting for the user
+  const pendingFeedback = new Map(); // nodeId -> { groups, info, comments, resolve, reject } while waiting for the user
+  const learning = new Set(); // Feedback blocks busy turning feedback into lessons
   const mcpRunInfo = new Map(); // nodeId -> { used, blocked } from the last MCP run
   let running = false;
 
@@ -394,13 +399,16 @@
   // Older canvases had a separate "Web URL" block; it's now an Input with source "url".
   function migrate(n) {
     if (n.type === "web") return { ...n, type: "input", data: { ...n.data, source: "url" } };
+    if (n.type === "review") {
+      return migrate({ ...n, type: "feedback", data: { ...n.data, title: n.data?.title === "Review" ? "Feedback" : n.data?.title } });
+    }
     if (n.type === "input" && !n.data?.source) return { ...n, data: { ...n.data, source: "text" } };
     // Settings added in newer versions get their default values.
     if (TYPES[n.type]) return { ...n, data: { ...TYPES[n.type].defaults(), ...n.data } };
     return n;
   }
   function load(data) {
-    [...pendingReviews.keys()].forEach(cancelReview);
+    [...pendingFeedback.keys()].forEach(cancelFeedback);
     state = {
       nodes: (data.nodes || []).map(migrate).filter((n) => TYPES[n.type]),
       edges: data.edges || [],
@@ -483,7 +491,7 @@
       if (f.when && !f.when(node)) continue;
       if (f.kind === "pdf") { body.append(renderPdfField(node)); continue; }
       if (f.kind === "template") { body.append(renderTemplateField(node)); continue; }
-      if (f.kind === "review") { body.append(renderReviewField(node)); continue; }
+      if (f.kind === "feedback") { body.append(renderFeedbackField(node)); continue; }
       if (f.kind === "mcpServer") { body.append(renderMcpServerField(node)); continue; }
       if (f.kind === "mcpTools") { body.append(renderMcpToolsField(node)); continue; }
       if (f.kind === "templateFieldsButton") {
@@ -709,8 +717,8 @@
     return inputs.map(toText).join("\n\n");
   }
 
-  // ---------- Review block: the flow pauses until you pick ----------
-  function reviewItems(inputs) {
+  // ---------- Feedback block: the flow pauses, you give feedback, it learns ----------
+  function feedbackItems(inputs) {
     let value = inputs.length === 1 ? inputs[0] : null;
     if (inputs.length > 1) {
       const objs = inputs.map(parseObject);
@@ -718,7 +726,7 @@
     }
     const obj = parseObject(value);
     const info = [];   // single values: shown, always passed on
-    const groups = []; // lists: one checkbox per item
+    const groups = []; // lists: one row per item to keep or drop
     const itemsOf = (v) => (Array.isArray(v) ? v : String(v ?? "").split("\n"))
       .map((x) => (typeof x === "string" ? x.replace(/^\s*([-*•]|\d+[.)])\s+/, "").trim() : toText(x)))
       .filter(Boolean);
@@ -728,68 +736,153 @@
         else info.push({ key, value: v });
       }
     } else {
-      groups.push({ key: "items", items: itemsOf(Array.isArray(value) ? value : toText(value)), plain: true });
+      groups.push({ key: "items", items: value == null ? [] : itemsOf(Array.isArray(value) ? value : toText(value)), plain: true });
     }
     return { info, groups };
   }
 
-  function waitForReview(node, inputs) {
-    const { info, groups } = reviewItems(inputs);
+  function waitForFeedback(node, inputs) {
+    const { info, groups } = feedbackItems(inputs);
     return new Promise((resolve, reject) => {
-      pendingReviews.set(node.id, { info, groups, resolve, reject });
+      pendingFeedback.set(node.id, { info, groups, comments: new Map(), resolve, reject });
       rerenderNode(node);
-      flash(`Waiting for you in "${node.data.title || "Review"}": tick what to keep, then Continue.`);
+      flash(`Waiting for your feedback in "${node.data.title || "Feedback"}": keep or drop items, say why, then Continue.`);
       nodesEl.querySelector(`.node[data-id="${node.id}"]`)?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
     });
   }
 
   const prettyKey = (k) => String(k).replace(/[_-]+/g, " ").replace(/^\w/, (c) => c.toUpperCase());
+  const commentKey = (group, item) => `${group}\u0000${item}`;
 
-  function renderReviewField(node) {
+  // Which AI blocks get this Feedback block's lessons.
+  function reaches(from, to) {
+    const seen = new Set();
+    const stack = [from];
+    while (stack.length) {
+      const cur = stack.pop();
+      if (cur === to) return true;
+      if (seen.has(cur)) continue;
+      seen.add(cur);
+      state.edges.filter((e) => e.from === cur).forEach((e) => stack.push(e.to));
+    }
+    return false;
+  }
+  function teaches(fb, id) {
+    const target = findNode(id);
+    if (!target || !["agent", "mcp"].includes(target.type)) return false;
+    if (!fb.data.lessons?.length || fb.data.teach === "off") return false;
+    return fb.data.teach === "all" || reaches(fb.id, id) || reaches(id, fb.id);
+  }
+  function lessonsFor(id) {
+    return state.nodes.filter((n) => n.type === "feedback" && teaches(n, id)).map((fb) =>
+      `Lessons learned from my earlier feedback ("${fb.data.title || "Feedback"}"). Follow them:\n` +
+      fb.data.lessons.map((l) => `- ${l}`).join("\n"));
+  }
+
+  const LEARN_INSTRUCTIONS = `You keep a short list of lessons about one person's preferences. They come from the feedback the person gives on items an AI produced for them (for example key values taken from a job description, or suggested resume bullets). Update the list using the newest feedback.
+
+Rules:
+- Comments and overall feedback are strong evidence. Facts the person states about themselves ("I never used Kotlin") become lessons.
+- An item dropped without a comment is weak evidence: only turn it into a lesson when earlier feedback dropped the same kind of item too.
+- Items the person keeps again and again can become a lesson about what they value.
+- Skip things that only matter for this one case (a single company, a date, a one-off request).
+- Keep the current lessons unless the new feedback contradicts them; then rewrite or remove them. Merge duplicates.
+- Each lesson is one short, concrete sentence an AI assistant can follow, written as an instruction. At most 20.
+Return the complete updated list.`;
+
+  async function learnFromFeedback(node, event) {
+    node.data.history = [...(node.data.history || []), event].slice(-20);
+    learning.add(node.id);
+    rerenderNode(node);
+    save();
+    try {
+      const body = await api("/api/agent", {
+        instructions: LEARN_INSTRUCTIONS,
+        effort: "medium",
+        memory: [],
+        input: JSON.stringify({
+          feedback_block: node.data.title || "Feedback",
+          current_lessons: node.data.lessons || [],
+          earlier_feedback: node.data.history.slice(-9, -1),
+          newest_feedback: event,
+        }, null, 2),
+        schema: { type: "object", additionalProperties: false, required: ["lessons"],
+          properties: { lessons: { type: "array", items: { type: "string" } } } },
+      });
+      const before = new Set(node.data.lessons || []);
+      node.data.lessons = (body.output?.lessons || []).map((l) => String(l).trim()).filter(Boolean).slice(0, 20);
+      const added = node.data.lessons.filter((l) => !before.has(l)).length;
+      flash(added ? `Learned ${added} new lesson${added === 1 ? "" : "s"} from your feedback.` : "Feedback saved. Nothing new to learn this time.");
+    } catch (err) {
+      flash(`Couldn't learn from that feedback: ${err.message}`, true);
+    } finally {
+      learning.delete(node.id);
+      rerenderNode(node);
+      save();
+    }
+  }
+
+  function renderFeedbackField(node) {
     const box = document.createElement("div");
     box.className = "review-box";
-    const pending = pendingReviews.get(node.id);
-    if (!pending) {
-      box.append(Object.assign(document.createElement("div"), { className: "pdf-info",
-        textContent: "Nothing to review yet. When the flow runs, the incoming items show up here as checkboxes." }));
-      return box;
-    }
+    const pending = pendingFeedback.get(node.id);
+    if (pending) box.append(renderFeedbackForm(node, pending));
+    else box.append(Object.assign(document.createElement("div"), { className: "pdf-info",
+      textContent: "When the flow runs, the incoming items show up here. Keep or drop each one and say why: the block learns from it." }));
+    box.append(renderLessons(node));
+    return box;
+  }
+
+  function renderFeedbackForm(node, pending) {
+    const form = document.createElement("div");
+    form.className = "review-box";
     node.data.picks ||= {};
     for (const { key, value } of pending.info) {
       const row = document.createElement("div");
       row.className = "review-info";
       row.append(Object.assign(document.createElement("b"), { textContent: prettyKey(key) + ": " }), document.createTextNode(toText(value)));
-      box.append(row);
+      form.append(row);
     }
     for (const group of pending.groups) {
-      const remembered = new Set(node.data.picks[group.key] || []);
+      const remembered = node.data.picks[group.key];
       const head = document.createElement("div");
       head.className = "review-head";
       head.append(Object.assign(document.createElement("span"), { textContent: group.plain ? "Items" : prettyKey(group.key) }));
       const boxes = [];
-      for (const [text, pick] of [["All", true], ["None", false]]) {
+      for (const [text, pick] of [["Keep all", true], ["Drop all", false]]) {
         const b = Object.assign(document.createElement("button"), { type: "button", textContent: text });
         b.addEventListener("click", () => boxes.forEach((cb) => { cb.checked = pick; }));
         head.append(b);
       }
-      box.append(head);
-      if (!group.items.length) box.append(Object.assign(document.createElement("div"), { className: "help", textContent: "(none)" }));
+      form.append(head);
+      if (!group.items.length) form.append(Object.assign(document.createElement("div"), { className: "help", textContent: "(none)" }));
       for (const item of group.items) {
+        const wrap = document.createElement("div");
+        wrap.className = "fb-item";
         const row = document.createElement("label");
         row.className = "check review-item";
-        const cb = Object.assign(document.createElement("input"), { type: "checkbox", checked: remembered.has(item) });
+        // Kept by default, unless you dropped it last time.
+        const cb = Object.assign(document.createElement("input"), { type: "checkbox",
+          checked: remembered ? remembered.includes(item) || !(node.data.dropped?.[group.key] || []).includes(item) : true });
         cb.dataset.group = group.key;
         cb.dataset.item = item;
         boxes.push(cb);
+        const say = Object.assign(document.createElement("button"), { type: "button", className: "fb-say", textContent: "💬", title: "Say why (the block learns from this)" });
+        const why = Object.assign(document.createElement("input"), { type: "text", className: "fb-why",
+          placeholder: "Why? e.g. I never used this / always include this", value: pending.comments.get(commentKey(group.key, item)) || "" });
+        why.hidden = !why.value;
+        why.addEventListener("input", () => pending.comments.set(commentKey(group.key, item), why.value));
+        say.addEventListener("click", (e) => { e.preventDefault(); why.hidden = !why.hidden; if (!why.hidden) why.focus(); });
         row.append(cb, Object.assign(document.createElement("span"), { textContent: item }));
-        box.append(row);
+        wrap.append(row, say, why);
+        form.append(wrap);
       }
     }
-    box.append(Object.assign(document.createElement("label"), { textContent: "Anything to add (optional)" }));
-    const note = Object.assign(document.createElement("textarea"), { rows: 2, value: node.data.note || "",
-      placeholder: "e.g. Also mention my Kafka certification" });
-    note.addEventListener("input", () => { node.data.note = note.value; save(); });
-    box.append(note);
+    form.append(Object.assign(document.createElement("label"), { textContent: "Overall feedback (optional)" }));
+    const note = Object.assign(document.createElement("textarea"), { rows: 2, value: pending.note || "",
+      placeholder: "e.g. Too many soft skills. Always mention my Kafka work." });
+    note.addEventListener("input", () => { pending.note = note.value; });
+    form.append(note);
 
     const row = document.createElement("div");
     row.className = "row";
@@ -797,34 +890,107 @@
     const stop = Object.assign(document.createElement("button"), { type: "button", textContent: "Cancel" });
     go.addEventListener("click", () => {
       const out = {};
+      const event = { at: new Date().toISOString(), kept: {}, dropped: {}, comments: [], overall: (pending.note || "").trim() };
       for (const { key, value } of pending.info) out[key] = value;
+      node.data.dropped ||= {};
       for (const group of pending.groups) {
-        const picked = [...box.querySelectorAll("input[type=checkbox]")]
-          .filter((cb) => cb.dataset.group === group.key && cb.checked).map((cb) => cb.dataset.item);
-        node.data.picks[group.key] = picked;
-        out[group.key] = picked;
+        const cbs = [...form.querySelectorAll("input[type=checkbox]")].filter((cb) => cb.dataset.group === group.key);
+        const kept = cbs.filter((cb) => cb.checked).map((cb) => cb.dataset.item);
+        const dropped = cbs.filter((cb) => !cb.checked).map((cb) => cb.dataset.item);
+        node.data.picks[group.key] = kept;
+        node.data.dropped[group.key] = dropped;
+        out[group.key] = kept;
+        event.kept[group.key] = kept;
+        event.dropped[group.key] = dropped;
+        for (const item of group.items) {
+          const c = (pending.comments.get(commentKey(group.key, item)) || "").trim();
+          if (c) event.comments.push({ list: group.key, item, kept: kept.includes(item), comment: c });
+        }
       }
-      if (node.data.note?.trim()) out.note = node.data.note.trim();
-      pendingReviews.delete(node.id);
+      // Comments go on to the next blocks too, so this run already uses them.
+      const lines = event.comments.map((c) => `- On "${c.item}" (${c.kept ? "kept" : "dropped"}): ${c.comment}`);
+      if (event.overall) lines.unshift(event.overall);
+      if (lines.length) out.feedback = lines.join("\n");
+      pendingFeedback.delete(node.id);
       save();
       rerenderNode(node);
-      const plain = pending.groups.length === 1 && pending.groups[0].plain && !out.note;
+      const plain = pending.groups.length === 1 && pending.groups[0].plain && !out.feedback;
       pending.resolve(plain ? out.items : out);
+      learnFromFeedback(node, event);
     });
     stop.addEventListener("click", () => {
-      pendingReviews.delete(node.id);
+      pendingFeedback.delete(node.id);
       rerenderNode(node);
       pending.reject(new Error("Cancelled. Nothing after this block was run."));
     });
     row.append(go, stop);
-    box.append(row);
+    form.append(row);
+    return form;
+  }
+
+  function renderLessons(node) {
+    const box = document.createElement("div");
+    box.className = "lessons";
+    const lessons = node.data.lessons || [];
+    const head = document.createElement("div");
+    head.className = "review-head";
+    head.append(Object.assign(document.createElement("span"), {
+      textContent: learning.has(node.id) ? "Learning from your feedback…" : `What it has learned (${lessons.length})` }));
+    if (lessons.length) {
+      const forget = Object.assign(document.createElement("button"), { type: "button", textContent: "Forget all" });
+      forget.addEventListener("click", () => {
+        if (!confirm("Forget everything this block has learned?")) return;
+        node.data.lessons = [];
+        node.data.history = [];
+        node.data.picks = {};
+        node.data.dropped = {};
+        rerenderNode(node);
+        save();
+      });
+      head.append(forget);
+    }
+    box.append(head);
+    if (!lessons.length && !learning.has(node.id)) {
+      box.append(Object.assign(document.createElement("div"), { className: "help", textContent: "Nothing yet. Lessons appear here after your first feedback." }));
+    }
+    lessons.forEach((lesson, i) => {
+      const row = document.createElement("div");
+      row.className = "lesson";
+      const text = Object.assign(document.createElement("span"), { textContent: lesson, title: "Click to edit" });
+      text.contentEditable = "plaintext-only";
+      text.addEventListener("blur", () => {
+        const v = text.textContent.trim();
+        if (v === lesson) return;
+        node.data.lessons = v ? node.data.lessons.map((l, j) => (j === i ? v : l)) : node.data.lessons.filter((_, j) => j !== i);
+        rerenderNode(node);
+        save();
+      });
+      text.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); text.blur(); } });
+      const del = Object.assign(document.createElement("button"), { type: "button", textContent: "×", title: "Forget this lesson" });
+      del.addEventListener("click", () => { node.data.lessons = node.data.lessons.filter((_, j) => j !== i); rerenderNode(node); save(); });
+      row.append(text, del);
+      box.append(row);
+    });
+    const add = Object.assign(document.createElement("input"), { type: "text", className: "fb-why", placeholder: "+ Add a lesson yourself and press Enter" });
+    add.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" || !add.value.trim()) return;
+      node.data.lessons = [...(node.data.lessons || []), add.value.trim()];
+      rerenderNode(node);
+      save();
+    });
+    box.append(add);
+    const users = state.nodes.filter((n) => node.data.lessons?.length && teaches(node, n.id)).map((n) => n.data.title || n.type);
+    if (lessons.length) {
+      box.append(Object.assign(document.createElement("div"), { className: "help",
+        textContent: users.length ? `Used by: ${users.join(", ")}` : "No AI block uses these right now. Connect this block to one, or choose \"Every AI block\" below." }));
+    }
     return box;
   }
 
-  function cancelReview(id) {
-    const pending = pendingReviews.get(id);
+  function cancelFeedback(id) {
+    const pending = pendingFeedback.get(id);
     if (!pending) return;
-    pendingReviews.delete(id);
+    pendingFeedback.delete(id);
     pending.reject(new Error("Cancelled."));
   }
 
@@ -1011,9 +1177,9 @@
     el.classList.toggle("running", !!r?.running);
     if (!res) return;
     res.classList.remove("filled", "error");
-    el.classList.toggle("waiting", pendingReviews.has(id));
-    if (pendingReviews.has(id)) {
-      res.textContent = "Waiting for you: tick what to keep above, then press Continue.";
+    el.classList.toggle("waiting", pendingFeedback.has(id));
+    if (pendingFeedback.has(id)) {
+      res.textContent = "Waiting for your feedback above, then press Continue.";
     } else if (!r || r.running) {
       res.textContent = r?.running ? "Running…" : "No result yet. Press ▶ Run flow.";
     } else if (r.error) {
@@ -1103,7 +1269,7 @@
     return `${base} ${i}`;
   }
   function deleteNode(id) {
-    cancelReview(id);
+    cancelFeedback(id);
     state.nodes = state.nodes.filter((n) => n.id !== id);
     state.edges = state.edges.filter((e) => e.from !== id && e.to !== id);
     results.delete(id);
@@ -1281,7 +1447,7 @@
       { label: "Function", action: add("function") },
       { label: "AI Agent", action: add("agent") },
       { label: "MCP app (Google Docs, …)", action: add("mcp") },
-      { label: "Review (you pick what goes on)", action: add("review") },
+      { label: "Feedback (you judge, it learns)", action: add("feedback") },
       { label: "Memory", action: add("memory") },
       { label: "Output", action: add("output") },
       { label: "Output: PDF file", action: add("output", { saveAs: "pdf", title: "PDF" }) },
@@ -1509,6 +1675,7 @@
           const global = state.nodes.filter((n) => n.type === "memory" && n.data.global).map((n) => n.id);
           memory = await Promise.all([...new Set([...global, ...wired])].map(runNode));
           memory = memory.map(toText).filter((t) => t.trim());
+          memory.push(...lessonsFor(id)); // what Feedback blocks have learned
         }
         const inputs = await Promise.all(incoming.map((e) => runNode(e.from)));
         const byName = {};
